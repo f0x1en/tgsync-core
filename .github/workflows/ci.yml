@@ -45,7 +45,7 @@ jobs:
       - name: committed core build is current (else scripts/fetch-wasm.sh, then commit core/pkg-web)
         run: git diff --exit-code pkg-web/tgsync_wasm.js pkg-web/tgsync_wasm.d.ts pkg-web/tgsync_wasm_bg.wasm.d.ts pkg-web/source.sha256 # not the .wasm: not byte-reproducible
 
-  plugin:
+  host:
     strategy:
       fail-fast: false
       matrix:
@@ -58,29 +58,7 @@ jobs:
         run: npm config set script-shell "C:\\Program Files\\Git\\bin\\bash.exe"
       - uses: actions/setup-node@v4
         with: { node-version: "22" }
-      - run: npm ci && npm run build && npm test
-      - uses: actions/upload-artifact@v4
-        if: runner.os == 'Linux'
-        with:
-          name: tgsync-obsidian
-          path: |
-            main.js
-            manifest.json
-
-  # tgsync web (f0x1en/tgsync-web) uses this repo's shared code: test it against this change, so a change
-  # that breaks the web app shows here, before merge. It follows tgsync's releases by itself.
-  web:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with: { repository: f0x1en/tgsync-web }
-      - uses: actions/checkout@v4
-        with: { path: tgsync }
-      - uses: actions/setup-node@v4
-        with: { node-version: "22" }
-      - run: node scripts/shared-deps.mjs && npm install --no-audit --no-fund
-      - run: npm run web-test
-        env: { CHROME: google-chrome }
+      - run: npm ci && npm run check && npm test
 
   lint:
     runs-on: ubuntu-latest

@@ -10,15 +10,6 @@ server of our own. When two people edit the same note at once, both edits are ke
 **Try it now, no account needed:** <https://f0x1en.github.io/tgsync-web/?demo>
 (demo mode: everything stays in your browser; open a second tab to play a second person)
 
-<p>
-  <img src="docs/web-note.png" alt="A note open in tgsync web: the file list on a dark spine, the note on dotted paper" width="620">
-  <img src="docs/web-phone.png" alt="The same note on a phone, with the formatting bar" width="170">
-</p>
-<p>
-  <img src="docs/web-persian-dark.png" alt="A Persian note in dark mode, right to left" width="395">
-  <img src="docs/web-home-dark.png" alt="The home page: each vault is a notebook cover" width="395">
-</p>
-
 - **Free storage:** Telegram keeps the files, as much as you like
 - **Private:** end-to-end encrypted; keys never leave your devices
 - **Collaborative:** syncs a few seconds after you type; concurrent edits merge
@@ -34,7 +25,9 @@ server of our own. When two people edit the same note at once, both edits are ke
 - **In Obsidian:** Settings → Community plugins → Browse → search **tgsync** → Install → Enable, then
   Settings → tgsync → **Join a vault** or **Start a vault**.
 
-Step-by-step guide, roles and settings: [docs/USAGE.md](docs/USAGE.md).
+Step-by-step guide, roles and settings: [tgsync-obs](https://github.com/f0x1en/tgsync-obs/blob/main/docs/USAGE.md).
+
+This repository is the engine both apps are built on. The terminal app will live here too.
 
 ## Engineering highlights
 
@@ -78,8 +71,8 @@ Step-by-step guide, roles and settings: [docs/USAGE.md](docs/USAGE.md).
 | Deterministic simulator | Rust | `core/tgsync-sim` |
 | WebAssembly bindings | Rust | `core/tgsync-wasm` |
 | Host: files, Telegram client, pace | TypeScript | `host/` |
-| Obsidian plugin | TypeScript | `src/` |
-| Web app | TypeScript | [tgsync-web](https://github.com/f0x1en/tgsync-web) (its own repo; uses this one as a submodule) |
+| Obsidian plugin | TypeScript | [tgsync-obs](https://github.com/f0x1en/tgsync-obs) (uses this repo as a package) |
+| Web app | TypeScript | [tgsync-web](https://github.com/f0x1en/tgsync-web) (uses this repo as a package) |
 
 More: [PROTOCOL.md](PROTOCOL.md) (wire format and replay rules), [HACKING.md](HACKING.md) (code tour).
 
@@ -138,14 +131,11 @@ More: [PROTOCOL.md](PROTOCOL.md) (wire format and replay rules), [HACKING.md](HA
 
 ```bash
 npm install
-make plugin                       # Rust core -> WebAssembly, tests, main.js
-make install VAULT=~/my-vault     # copy the plugin into a vault
-npm test                          # TypeScript tests (plugin and host)
+make host                         # Rust core -> WebAssembly, type check, tests
+npm test                          # TypeScript tests
 cd core && cargo test             # Rust core, against the shared test vectors
 cargo run --release -p tgsync-sim -- --seeds 200   # deterministic multi-client simulation (from core/)
 ```
-`TGSYNC_API_ID`/`TGSYNC_API_HASH` in the environment build your own key into a private build;
-never publish such a build. Releases carry none.
 
 ## License
 

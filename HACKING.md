@@ -1,14 +1,12 @@
 # Hacking on tgsync
 
-See the [shared UI and UX plan](docs/UI-UX-PLAN.md) for plugin improvements and handoffs.
+The Obsidian plugin ([tgsync-obs](https://github.com/f0x1en/tgsync-obs)) and the web app ([tgsync-web](https://github.com/f0x1en/tgsync-web)) install this repo as a package pinned to a commit; its `package.json` has no `build` script on purpose (npm would install every dev dependency for them).
 
 ## Setup and checks
 
 ```bash
 npm install         # once; plus Rust (cargo)
-make check          # Rust core tests, WebAssembly build (or CI's), host + plugin tests, main.js
-make install VAULT=~/v   # build and copy the plugin into a vault
-npm run dev         # rebuild main.js on every change
+make check          # Rust core tests, WebAssembly build (or CI's), type check, host tests
 make sim            # 10 000 simulated seeds
 make live           # two-person test on REAL Telegram (accounts `default` and `b`); KEEP=1 keeps folders
 ```
@@ -17,7 +15,7 @@ make live           # two-person test on REAL Telegram (accounts `default` and `
 
 A folder on disk plays the Telegram group: no accounts, no login, no network. It needs Node's files, so
 only the tests and scripts use it (`TGSYNC_SANDBOX`, keys in `$TGSYNC_SANDBOX/config`): the plugin's tests
-(`test/plugin.test.ts`) run two plugins on one with `TgsyncPlugin.prototype.devicePlatform` swapped for
+(in tgsync-obs) run two plugins on one with `TgsyncPlugin.prototype.devicePlatform` swapped for
 `nodePlatform`. The plugin inside Obsidian always talks to real Telegram.
 
 ## Protocol
@@ -28,13 +26,13 @@ The Rust core passes them too, plus `spec/vectors_v2.json` (protocol v2), native
 
 **The host** (`host/src/`): `host/src/vault.ts` lists the folder, moves bytes and talks to the group around the
 WebAssembly `Engine` (`host/src/core.ts` loads `core/pkg-web`). `core/pkg-web` is committed, CI's build, so
-`npm run build` works without Rust (the plugin store rebuilds main.js that way). After a change in `core/`: push,
+the apps build without Rust (the plugin store rebuilds main.js that way). After a change in `core/`: push,
 then `scripts/fetch-wasm.sh` and commit `core/pkg-web` (CI fails until it matches). Telegram goes through mtcute
 (pinned exact version, `host/src/node/telegram.ts`); the login is a session string in `<profile>/mtcute.session`.
 How fast an account may go is its Pace (`host/src/node/pace.ts`, `<profile>/pace.json`): each flood wait doubles a
 slow-down factor, each calm 10 minutes halve it, down to 1; sends, downloads and the plugin's look interval follow it.
 These names are keys of the platform's `Store`: in the plugin, entries of Obsidian's Keychain (`keychainStore` in
-`src/mobile.ts`, one per key, ids `tgsync-<sha256>`); in tests and scripts, files under `~/.config/tgsync/` (or
+tgsync-obs's `src/mobile.ts`, one per key, ids `tgsync-<sha256>`); in tests and scripts, files under `~/.config/tgsync/` (or
 `$TGSYNC_HOME`). Per profile: the age key (`identity.age-key`), the Ed25519 signing key (`signing.key`, made on first
 use), and `seqs/<vault id>`, the last record seq posted in that vault, so a re-joined (fresh) folder never reuses one
 (the older `seqs.json` is still read). While Obsidian keeps the Keychain as plain text (Linux without a keyring),
@@ -48,13 +46,8 @@ per vault); in tests and scripts `.tgsync/lock` (the process's id; a lock left b
 `.tgsync/config.json` `chat` is the group's invite link (the group is found by it). Old versions of a file come
 back from the group (notes: from the merged history); a version id is like `812.0` (record message, entry).
 
-**The plugin** (`src/`, `make plugin`) runs the engine itself through `host/src/node/host.ts` (one
-Telegram connection; the vault opened under the folder lock for each sync) and syncs automatically.
-Setup (log in, start, join, invite, let in, members) is `host/src/setup.ts` over `host/src/node/setup.ts`;
-the windows are `src/ui.ts`. Releases: run `scripts/store-check.sh` first (the store's own linters and audit, so nothing new shows on the release page), then push a tag equal to `manifest.json`'s version (bump `versions.json` too); `.github/workflows/release.yml` builds and publishes `main.js`, `manifest.json` and `styles.css` with build attestations;
-the store rebuilds `main.js` from the tagged commit and checks that it matches byte for byte. `main.js` must stay free
-of Node file access and the clipboard (the store flags both): desktop gets only `node:net` and `node:tls`. Releases carry no Telegram API key: each person makes their own. The shared Telegram API key is built in from `TGSYNC_API_ID`/`TGSYNC_API_HASH` at build time
-and never committed: a build without them asks users for their own key (Advanced settings).
+**Setup** (log in, start, join, invite, let in, members) is `host/src/setup.ts` over `host/src/node/setup.ts`, with no
+questions or windows of its own: each app adds those.
 
 Big-file benchmark (sandbox, no network): `npm run bench -- 1024 ~/.cache`. Measured 2026-11-23 on this
 machine with the Rust core (chunks sealed with the platform's AES-GCM): 1 GB push 83 MB/s, pull 151 MB/s, peak
@@ -118,7 +111,8 @@ off the old-key rule or the membership rule each fails within two seeds (members
 | `src/vault.ts` | `Vault`: open/create/join, pull (feed the group's messages to the engine), push (scan the folder, upload big files, post records), materialize (write what the engine plans), status, log, restore, members. No printing, no prompts. |
 | `src/core.ts` | Loads the WebAssembly core (`core/pkg-web`). |
 | `src/platform.ts` | What differs between platforms: a `Store` for keys and logins, `Files`, the lock, mtcute's parts, sandbox groups. Shared code imports no Node module (the plugin would not load on a phone). |
-| `../src/mobile.ts`, `../src/desktop.ts` | The plugin's platforms: the vault through Obsidian's adapter, keys in the Keychain, a lock in memory; phones talk to Telegram over WebSocket, desktop over TCP or a proxy (`src/node/proxy.ts`: `node:net`/`node:tls` only, loaded with `import()` on desktop). |
+| `src/web.ts` | Telegram over WebSocket, for phones and browsers. |
+| `src/setup.ts`, `choices.ts`, `qr.ts` | Shared by the apps: setup steps, what a device syncs, the login QR code. |
 | `src/node/platform.ts` | Tests and scripts: Node files, keys in `~/.config/tgsync`, the `.tgsync/lock` file, sandbox groups. Not in `main.js`. |
 | `src/node/telegram.ts` | Telegram transport (mtcute), login, rate limiting; `src/node/pace.ts` the learned pace. `src/node/sandbox.ts`: folder-on-disk transport. |
 | `src/node/setup.ts`, `host.ts` | Start / join / invite for a folder; a vault kept open by the plugin. |
@@ -135,7 +129,7 @@ records as needed -> `pull()`. `status`: `fetchChanges()` -> `status()` + `incom
 
 ## Where to change what
 
-- New setting or window: `src/ui.ts`; what it does: `host/src/setup.ts` (no windows there, so tests can drive it).
+- What a setting or setup step does: `host/src/setup.ts`; its window: the app's repo.
 - New transport (another backend): implement the four `Transport` methods (`src/transport.ts`).
 - Sync, merge, membership rules: the Rust core (`core/`), then `make sim` and `make rust`.
 

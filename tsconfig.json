@@ -11,5 +11,5 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["src", "host"]
+  "include": ["host/src", "host/test", "host/scripts"]
 }
