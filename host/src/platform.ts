@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// What differs between desktop (Node: node/platform.ts) and phones (Obsidian's own APIs: src/mobile.ts).
+// What differs between desktop (Node: node/platform.ts) and phones (Obsidian's own APIs: tgsync-obs).
 // The plugin picks one at start; nothing else in the shared code may import Node modules, or the
 // plugin would not load on a phone.
 import type { Files } from "./files.ts";

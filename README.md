@@ -74,7 +74,8 @@ This repository is the engine both apps are built on. The terminal app will live
 | Obsidian plugin | TypeScript | [tgsync-obs](https://github.com/f0x1en/tgsync-obs) (uses this repo as a package) |
 | Web app | TypeScript | [tgsync-web](https://github.com/f0x1en/tgsync-web) (uses this repo as a package) |
 
-More: [PROTOCOL.md](PROTOCOL.md) (wire format and replay rules), [HACKING.md](HACKING.md) (code tour).
+More: [PROTOCOL.md](PROTOCOL.md) (wire format and replay rules), [HACKING.md](HACKING.md) (code tour),
+[docs/OVERVIEW.md](docs/OVERVIEW.md) (the project on one page).
 
 ## Security and limits
 
