@@ -113,7 +113,8 @@ off the old-key rule or the membership rule each fails within two seeds (members
 | `src/platform.ts` | What differs between platforms: a `Store` for keys and logins, `Files`, the lock, mtcute's parts, sandbox groups. Shared code imports no Node module (the plugin would not load on a phone). |
 | `src/web.ts` | Telegram over WebSocket, for phones and browsers. |
 | `src/setup.ts`, `choices.ts`, `qr.ts` | Shared by the apps: setup steps, what a device syncs, the login QR code. |
-| `src/node/platform.ts` | Tests and scripts: Node files, keys in `~/.config/tgsync`, the `.tgsync/lock` file, sandbox groups. Not in `main.js`. |
+| `src/cli/main.ts` | The terminal app: words, questions and `watch`, over `VaultSetup` and `VaultHost`. `npm run cli` bundles it (`cli.config.mjs`) into `dist/tgsync.mjs`; `test/cli.test.ts` runs that file as two people. |
+| `src/node/platform.ts` | The terminal app, tests and scripts: Node files, keys in `~/.config/tgsync`, the `.tgsync/lock` file, sandbox groups. Not in `main.js`. |
 | `src/node/telegram.ts` | Telegram transport (mtcute), login, rate limiting; `src/node/pace.ts` the learned pace. `src/node/sandbox.ts`: folder-on-disk transport. |
 | `src/node/setup.ts`, `host.ts` | Start / join / invite for a folder; a vault kept open by the plugin. |
 | `src/node/home.ts`, `files.ts` | Profiles (age key, signing key, Telegram login) in the `Store`, join requests in progress; the folder as `Files` (Node). |

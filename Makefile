@@ -1,11 +1,14 @@
 # Dev shortcuts. Once: `npm install`.
 
-.PHONY: check host live rust sim wasm
+.PHONY: check host install live rust sim wasm
 
 check: rust host ## everything CI runs except the long simulation
 
 host: wasm ## type check and host tests
 	npm run check && npm test
+
+install: ## build the terminal app and put it in ~/.local/bin/tgsync
+	npm run -s cli && install -Dm755 dist/tgsync.mjs $(HOME)/.local/bin/tgsync
 
 live:   ## two-person test on REAL Telegram (accounts default + b logged in); KEEP=1 keeps folders
 	npm run -s live -- $(if $(KEEP),--keep)

@@ -27,7 +27,28 @@ server of our own. When two people edit the same note at once, both edits are ke
 
 Step-by-step guide, roles and settings: [tgsync](https://github.com/f0x1en/tgsync/blob/main/docs/USAGE.md).
 
-This repository is the engine both apps are built on. The terminal app will live here too.
+This repository is the engine both apps are built on, and the terminal app.
+
+## In the terminal
+
+Any folder, no Obsidian. Needs Node 20 or newer.
+
+```bash
+git clone https://github.com/f0x1en/tgsync-core && cd tgsync-core
+npm install && make install      # puts tgsync in ~/.local/bin
+
+tgsync start ~/notes             # make a folder a vault (logs in to Telegram first)
+tgsync join 'INVITE' ~/shared    # or join one; tell your friend the code it prints
+cd ~/notes
+tgsync status                    # what changed; moves nothing
+tgsync sync                      # upload, then download (push and pull do one half)
+tgsync watch                     # keep syncing until Ctrl+C
+tgsync help                      # history, restore, invites, members, roles
+```
+
+Everything in the folder syncs, except what `.tgsyncignore` lists (gitignore rules). Keys and the Telegram login are
+files in `~/.config/tgsync`, readable only by you: losing them means losing access, so give a second device of yours the
+owner role. A folder the Obsidian plugin syncs is refused, as its keys are in Obsidian: join from another folder.
 
 ## Engineering highlights
 
@@ -71,6 +92,7 @@ This repository is the engine both apps are built on. The terminal app will live
 | Deterministic simulator | Rust | `core/tgsync-sim` |
 | WebAssembly bindings | Rust | `core/tgsync-wasm` |
 | Host: files, Telegram client, pace | TypeScript | `host/` |
+| Terminal app | TypeScript | `host/src/cli/` |
 | Obsidian plugin | TypeScript | [tgsync](https://github.com/f0x1en/tgsync) (uses this repo as a package) |
 | Web app | TypeScript | [tgsync-web](https://github.com/f0x1en/tgsync-web) (uses this repo as a package) |
 
