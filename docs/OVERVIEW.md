@@ -6,8 +6,8 @@ Works as an Obsidian plugin and as a static web app. No server of its own.
 | | |
 | --- | --- |
 | Live web app (demo, no account) | <https://f0x1en.github.io/tgsync-web/?demo> |
-| Core | <https://github.com/f0x1en/tgsync> |
-| Obsidian plugin | <https://github.com/f0x1en/tgsync-obs> |
+| Core | <https://github.com/f0x1en/tgsync-core> |
+| Obsidian plugin | <https://github.com/f0x1en/tgsync> |
 | Web app | <https://github.com/f0x1en/tgsync-web> |
 | Status | Alpha, v0.3.34, listed in the Obsidian community plugin store |
 | License | AGPL-3.0 |

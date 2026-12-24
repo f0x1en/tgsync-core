@@ -1,6 +1,6 @@
-# tgsync
+# tgsync-core
 
-[![CI](https://github.com/f0x1en/tgsync/actions/workflows/ci.yml/badge.svg)](https://github.com/f0x1en/tgsync/actions/workflows/ci.yml)
+[![CI](https://github.com/f0x1en/tgsync-core/actions/workflows/ci.yml/badge.svg)](https://github.com/f0x1en/tgsync-core/actions/workflows/ci.yml)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
 
 **End-to-end encrypted shared notes, synced through a private Telegram group.** Write with friends in the
@@ -25,7 +25,7 @@ server of our own. When two people edit the same note at once, both edits are ke
 - **In Obsidian:** Settings → Community plugins → Browse → search **tgsync** → Install → Enable, then
   Settings → tgsync → **Join a vault** or **Start a vault**.
 
-Step-by-step guide, roles and settings: [tgsync-obs](https://github.com/f0x1en/tgsync-obs/blob/main/docs/USAGE.md).
+Step-by-step guide, roles and settings: [tgsync](https://github.com/f0x1en/tgsync/blob/main/docs/USAGE.md).
 
 This repository is the engine both apps are built on. The terminal app will live here too.
 
@@ -71,7 +71,7 @@ This repository is the engine both apps are built on. The terminal app will live
 | Deterministic simulator | Rust | `core/tgsync-sim` |
 | WebAssembly bindings | Rust | `core/tgsync-wasm` |
 | Host: files, Telegram client, pace | TypeScript | `host/` |
-| Obsidian plugin | TypeScript | [tgsync-obs](https://github.com/f0x1en/tgsync-obs) (uses this repo as a package) |
+| Obsidian plugin | TypeScript | [tgsync](https://github.com/f0x1en/tgsync) (uses this repo as a package) |
 | Web app | TypeScript | [tgsync-web](https://github.com/f0x1en/tgsync-web) (uses this repo as a package) |
 
 More: [PROTOCOL.md](PROTOCOL.md) (wire format and replay rules), [HACKING.md](HACKING.md) (code tour),

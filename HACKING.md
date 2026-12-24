@@ -1,6 +1,6 @@
 # Hacking on tgsync
 
-The Obsidian plugin ([tgsync-obs](https://github.com/f0x1en/tgsync-obs)) and the web app ([tgsync-web](https://github.com/f0x1en/tgsync-web)) install this repo as a package pinned to a commit; its `package.json` has no `build` script on purpose (npm would install every dev dependency for them).
+The Obsidian plugin ([tgsync](https://github.com/f0x1en/tgsync)) and the web app ([tgsync-web](https://github.com/f0x1en/tgsync-web)) install this repo as a package pinned to a commit; its `package.json` has no `build` script on purpose (npm would install every dev dependency for them).
 
 ## Setup and checks
 
@@ -15,7 +15,7 @@ make live           # two-person test on REAL Telegram (accounts `default` and `
 
 A folder on disk plays the Telegram group: no accounts, no login, no network. It needs Node's files, so
 only the tests and scripts use it (`TGSYNC_SANDBOX`, keys in `$TGSYNC_SANDBOX/config`): the plugin's tests
-(in tgsync-obs) run two plugins on one with `TgsyncPlugin.prototype.devicePlatform` swapped for
+(in tgsync) run two plugins on one with `TgsyncPlugin.prototype.devicePlatform` swapped for
 `nodePlatform`. The plugin inside Obsidian always talks to real Telegram.
 
 ## Protocol
@@ -32,7 +32,7 @@ then `scripts/fetch-wasm.sh` and commit `core/pkg-web` (CI fails until it matche
 How fast an account may go is its Pace (`host/src/node/pace.ts`, `<profile>/pace.json`): each flood wait doubles a
 slow-down factor, each calm 10 minutes halve it, down to 1; sends, downloads and the plugin's look interval follow it.
 These names are keys of the platform's `Store`: in the plugin, entries of Obsidian's Keychain (`keychainStore` in
-tgsync-obs's `src/mobile.ts`, one per key, ids `tgsync-<sha256>`); in tests and scripts, files under `~/.config/tgsync/` (or
+tgsync's `src/mobile.ts`, one per key, ids `tgsync-<sha256>`); in tests and scripts, files under `~/.config/tgsync/` (or
 `$TGSYNC_HOME`). Per profile: the age key (`identity.age-key`), the Ed25519 signing key (`signing.key`, made on first
 use), and `seqs/<vault id>`, the last record seq posted in that vault, so a re-joined (fresh) folder never reuses one
 (the older `seqs.json` is still read). While Obsidian keeps the Keychain as plain text (Linux without a keyring),

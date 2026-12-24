@@ -1,5 +1,5 @@
 {
-  "name": "tgsync",
+  "name": "tgsync-core",
   "version": "0.3.34",
   "private": true,
   "description": "tgsync's engine: end-to-end encrypted folder sync through a private Telegram group",
