@@ -38,7 +38,7 @@ function two(w: World): { A: string; B: string } {
   const A = join(w.tmp, "alice notes"), B = join(w.tmp, "bob");
   mkdirSync(A);
   writeFileSync(join(A, "n.md"), "one\n");
-  w.ok("alice", w.tmp, "start", A);
+  assert.ok(w.ok("alice", w.tmp, "start", A).includes("alice\\ notes\n"), "the cd line can be pasted");
   assert.match(w.ok("alice", A, "status"), /Yours, not uploaded:[^]*\+ n\.md/);
   assert.match(w.ok("alice", A, "sync"), /up {4}n\.md/);
   const link = w.ok("alice", A, "invite").trim();
@@ -56,6 +56,7 @@ function two(w: World): { A: string; B: string } {
 test("start, join, sync both ways, history, roles, remove", () => {
   const w = world(), { A, B } = two(w);
   w.no(/already a vault/, "alice", A, "start");
+  assert.match(w.ok("alice", w.tmp, "-C", A, "status"), /Nothing to upload/, "-C before the command");
   // from a folder inside the vault, with paths from there
   mkdirSync(join(B, "sub"));
   writeFileSync(join(B, "sub", "b.md"), "bob\n");
@@ -73,6 +74,11 @@ test("start, join, sync both ways, history, roles, remove", () => {
   w.ok("alice", A, "restore", "n.md", versions[1].split(" ")[0]);
   assert.equal(readFileSync(join(A, "n.md"), "utf8"), "one\n");
   w.no(/./, "alice", A, "restore", "../outside.md");
+
+  writeFileSync(join(A, "old.md"), "x\n");
+  assert.match(w.ok("alice", A, "sync"), /up {4}old\.md$/m);
+  rmSync(join(A, "old.md"));
+  assert.match(w.ok("alice", A, "sync"), /up {4}old\.md {2}\(deleted\)$/m);
 
   assert.match(w.ok("alice", A, "role", "bob", "viewer"), /now viewer/);
   writeFileSync(join(B, "secret.md"), "mine\n");

@@ -25,6 +25,8 @@ import { VaultError, newReport, type Report, type Vault } from "../vault.ts";
 const say = (s = ""): void => { process.stdout.write(s + "\n"); };
 const note = (s: string): void => { process.stderr.write(s + "\n"); };
 const short = (p: string) => (p === homedir() || p.startsWith(homedir() + "/") ? "~" + p.slice(homedir().length) : p);
+/** `cd` to a folder, to paste into a shell. */
+const cd = (p: string) => "cd " + short(p).replace(/[^\p{L}\p{N}/~._-]/gu, "\\$&");
 /** Names and paths come from other people: no control characters (they could move the cursor or fake a line). */
 const clean = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, "?");
 
@@ -107,9 +109,9 @@ async function login(s: VaultSetup, o: Opts): Promise<void> {
 // ------------------------------------------------------------------ printing
 const seen = new Set<string>(); // problems already told: `watch` says each once
 
-function report(r: Report): number {
+function report(r: Report, dir: string): number {
   const out = [
-    ...r.pushed_paths.map((p) => `up    ${p}`), ...r.written.map((p) => `down  ${p}`), ...r.deleted.map((p) => `gone  ${p}`),
+    ...r.pushed_paths.map((p) => `up    ${p}${existsSync(join(dir, p)) ? "" : "  (deleted)"}`), ...r.written.map((p) => `down  ${p}`), ...r.deleted.map((p) => `gone  ${p}`),
     ...r.renamed.map(([a, b]) => `moved ${a} to ${b}`), ...r.conflicts.map(([a, b]) => `both  ${a}: changed by two people; the other version is ${b}`),
   ];
   for (const s of out) say(clean(s));
@@ -125,7 +127,7 @@ const asking = (r: Ask) => `${clean(named(r.name, r.code))} asks to join${r.from
 async function reported(f: Folder, fn: (v: Vault, r: Report) => Promise<unknown>): Promise<number> {
   const r = newReport();
   let n = 0;
-  try { await f.host.use((v) => fn(v, r)); } finally { n = report(r); }
+  try { await f.host.use((v) => fn(v, r)); } finally { n = report(r, f.dir); }
   return n;
 }
 
@@ -159,7 +161,7 @@ const PROXY = { proxy: { type: "string" } } as const;
 
 /** Not let in yet, or in: said the same after `join` and when asked again. */
 function joined(f: Folder, w: Awaited<ReturnType<VaultSetup["join"]>>): void {
-  if (!w) { say(`Joined. The files are in ${short(f.dir)}\nNext:  cd ${short(f.dir)} && tgsync watch`); return; }
+  if (!w) { say(`Joined. The files are in ${short(f.dir)}\nNext:  ${cd(f.dir)} && tgsync watch`); return; }
   say(`Asked to join. Tell the person who invited you this code: ${w.code}`);
   say("Once they let you in, run:  tgsync join");
 }
@@ -174,7 +176,7 @@ const COMMANDS: { [name: string]: Command } = {
       await mkdir(f.dir, { recursive: true });
       if (!f.setup.loggedIn()) await login(f.setup, o);
       await f.setup.create();
-      say(`${short(f.dir)} is a vault now. Nothing is uploaded yet.\nUpload:           tgsync sync\nInvite a friend:  tgsync invite`);
+      say(`${short(f.dir)} is a vault now. Nothing is uploaded yet.${f.dir === resolve(".") ? "" : `\nGo there:         ${cd(f.dir)}`}\nUpload:           tgsync sync\nInvite a friend:  tgsync invite`);
     },
   },
   join: {
@@ -183,7 +185,7 @@ const COMMANDS: { [name: string]: Command } = {
       if (!invite) {
         const waiting = [...new Set(Object.values(mem().joins ?? {}).map((j) => j.folder))], here = resolve(".");
         const at = waiting.includes(here) ? here : waiting.length === 1 ? waiting[0] : null;
-        if (!at) throw new SetupError(waiting.length ? `Several folders wait to join. Go to one of them first:\n${waiting.map((w) => "  cd " + short(w)).join("\n")}` : "Paste the invite:  tgsync join INVITE FOLDER");
+        if (!at) throw new SetupError(waiting.length ? `Several folders wait to join. Go to one of them first:\n${waiting.map((w) => "  " + cd(w)).join("\n")}` : "Paste the invite:  tgsync join INVITE FOLDER");
         const f = await folderAt(at, o);
         return joined(f, await f.setup.join());
       }
@@ -388,7 +390,10 @@ function help(): string {
     "Everywhere:  -C FOLDER (the vault, if not this folder)   --profile NAME (another account)"].join("\n");
 }
 
-async function main([name, ...rest]: string[]): Promise<void> {
+async function main(args: string[]): Promise<void> {
+  let n = 0;
+  while (["-C", "--folder", "--profile"].includes(args[n])) n += 2; // also before the command, as in git
+  const name = args[n], rest = [...args.slice(0, n), ...args.slice(n + 1)];
   if (name === "--version") return say(version);
   if (!name || name === "help" || name === "--help" || name === "-h") return say(help());
   const c = Object.hasOwn(COMMANDS, name) ? COMMANDS[name] : null;
