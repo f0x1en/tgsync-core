@@ -235,7 +235,9 @@ fn plan_moves(
         let Some(base) = synced.get(from).filter(|s| *s != DIR) else {
             continue;
         };
-        if disk.contains_key(from) || synced.contains_key(p) || moved.contains(from) || replica.doc_of(from, base).is_none() {
+        // A new file took the old name: it goes out in the next record. (Still the text last synced: a copy, not a rename.)
+        let still = disk.get(from).is_some_and(|f| f.sha == *base);
+        if still || synced.contains_key(p) || moved.contains(from) || replica.doc_of(from, base).is_none() {
             continue;
         }
         // The vault has just this file there already, or a third name that differs only in case goes away too.

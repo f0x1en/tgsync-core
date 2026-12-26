@@ -49,6 +49,9 @@ pub struct Report {
     /// For each note edit applied: (msg id, entry index, doc id, text sha after it). With
     /// `Texts::text_at` this gives every version of a note back (`tgsync restore`).
     pub text_versions: Vec<(i64, usize, String, String)>,
+    /// Deletes (msg id, entry index) that were half of a rename: the same record puts the same file at another path.
+    /// (Notes: see `text_versions`, a renamed one keeps its doc.)
+    pub moved: Vec<(i64, usize)>,
     /// Every record written with OUR key met in this pull, and what readers did with it.
     pub own: Vec<Own>,
 }
@@ -612,6 +615,11 @@ impl Replica {
                                 } else {
                                     self.tree.apply_entry(e, &rec.author, rec.ts, id)
                                 };
+                                if matches!(applied, Some(Applied::Delete(_)))
+                                    && rec.entries.iter().any(|p| p["op"] == "put" && p["sha"] == e["base"])
+                                {
+                                    rep.moved.push((id, i));
+                                }
                                 match applied {
                                     None | Some(Applied::Noop(_)) => {}
                                     Some(a) => rep.applied.push((id, i, rec.ts, rec.author.clone(), a)),

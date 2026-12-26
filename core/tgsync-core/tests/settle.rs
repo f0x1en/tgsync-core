@@ -481,6 +481,21 @@ fn a_rename_leaves_another_note_that_took_the_old_name() {
 }
 
 #[test]
+fn a_new_note_at_the_old_name_goes_out_after_the_rename() {
+    let mut g = Group::default();
+    let old = disk(&[("old.md", "one\n")]);
+    let (mut a, mut b) = two(&mut g, &old);
+    let was = a.replica.tree.get("old.md").unwrap().doc.clone();
+    let new = renamed(&[("new.md", "one\n"), ("old.md", "other\n")], &[("old.md", "new.md")]);
+    g.push(&mut a, &new, true);
+    g.push(&mut a, &new, true);
+    g.push(&mut b, &disk(&[("old.md", "one\nbob\n")]), true);
+    g.sync(&mut a, &new);
+    assert_eq!(notes(&a), [note("new.md", "one\nbob\n"), note("old.md", "other\n")]);
+    assert_eq!(a.replica.tree.get("new.md").unwrap().doc, was);
+}
+
+#[test]
 fn many_renames_go_out_in_full_records_with_each_delete_beside_its_note() {
     let mut g = Group::default();
     let names: Vec<(String, String)> = (0..300).map(|i| (format!("a/{i}.md"), format!("b/{i}.md"))).collect();

@@ -861,6 +861,54 @@ test("a renamed note is renamed on the other device too, with an edit made there
   }
 });
 
+test("a renamed attachment is renamed on the other device, not downloaded again; Deleted files lists no old names", async () => {
+  const { a, b, ch, cleanup } = await pair();
+  await a.write("pic.png", new Uint8Array(300_000).fill(7)); await a.write("old.md", "one\n"); await a.write("small.png", "s"); await a.write("bin.png", "x");
+  await sync(a); await sync(b);
+  await mv(a, "pic.png", "img/pic 2.png"); await mv(a, "small.png", "img/small.png"); await mv(a, "old.md", "new.md"); await unlink(join(a.root, "bin.png"));
+  await sync(a);
+  const ino = (await stat(join(b.root, "pic.png"))).ino, r = await sync(b);
+  assert.deepEqual([r.renamed.sort(), r.deleted, r.written], [[["old.md", "new.md"], ["pic.png", "img/pic 2.png"], ["small.png", "img/small.png"]], ["bin.png"], []]);
+  assert.equal((await stat(join(b.root, "img/pic 2.png"))).ino, ino, "the same file");
+  const late = new Peer(join(dirname(a.root), "late")), il = await newIdentity(); // reads the whole history at once
+  await mkdir(late.root);
+  await a.vault.addMember(il.recipient, "late", w.signerOf(il.signing));
+  late.vault = await Vault.join(new NodeFiles(late.root), il, ch.transport(), a.vault.vaultId!);
+  for (const p of [a, b, late]) assert.deepEqual((await p.vault.deleted()).map((d) => d.path), ["bin.png"]);
+  await unlink(join(a.root, "new.md")); await unlink(join(a.root, "img/pic 2.png")); await sync(a); await sync(b);
+  assert.deepEqual((await b.vault.deleted()).map((d) => d.path).sort(), ["bin.png", "img/pic 2.png", "new.md"]);
+  assert.equal((await b.vault.pushChanges()).pushed, 0);
+  await cleanup();
+});
+
+test("a renamed attachment, changed here meanwhile or with its new name taken: nothing lost", async () => {
+  const { a, b, cleanup } = await pair();
+  await a.write("1.png", "one"); await a.write("2.png", "two"); await sync(a); await sync(b);
+  await mv(a, "1.png", "1b.png"); await mv(a, "2.png", "2b.png"); await sync(a);
+  await b.write("1.png", "one, edited"); await b.write("2b.png", "bob's");
+  await sync(b); await sync(a); await sync(b);
+  const got = await all(b);
+  assert.deepEqual(await all(a), got);
+  for (const t of ["one", "one, edited", "two", "bob's"]) assert.ok(Object.values(got).includes(t), t);
+  await cleanup();
+});
+
+test("a note renamed, then a new one made at its old name before the sync: still a rename, edits follow it", async () => {
+  const { a, b, cleanup } = await pair();
+  await a.write("old.md", "first line\n"); await sync(a); await sync(b);
+  await mv(a, "old.md", "new.md"); await a.write("old.md", "another note\n");
+  await sync(a);
+  await b.write("old.md", "first line\nbob's edit\n");
+  for (const p of [b, a, b]) assert.deepEqual((await sync(p)).conflicts, []);
+  const want = { "new.md": "first line\nbob's edit\n", "old.md": "another note\n" };
+  assert.deepEqual([await all(a), await all(b)], [want, want]);
+  assert.equal((await b.vault.versions("new.md")).length, 3, "its history came along");
+  assert.equal((await b.vault.versions("old.md")).some((v) => v.who === "bob"), false);
+  assert.equal(a.vault.renamed.size, 0);
+  assert.equal((await a.vault.pushChanges()).pushed, 0);
+  await cleanup();
+});
+
 test("renamed and edited, a folder renamed, two names swapped, renamed back, two empty notes: all as on the first device", async () => {
   const { a, b, cleanup } = await pair();
   for (const [f, t] of Object.entries({ "edit.md": "one\ntwo\n", "P/1.md": "same\n", "P/2.md": "same\n", "x.md": "ex\n", "y.md": "why\n", "back.md": "back\n", "e1.md": "", "e2.md": "" })) await a.write(f, t);

@@ -291,6 +291,7 @@ impl Engine {
         json!({
             "applied": rep.applied.iter().map(|(id, i, ts, who, a)| json!([id, i, ts, who, applied_json(a)])).collect::<Vec<_>>(),
             "problems": problems,
+            "moved": rep.moved,
             "descriptors": rep.descriptors.len(),
             "resend": rep.resend.len(),
             "text_versions": rep.text_versions,
@@ -302,7 +303,7 @@ impl Engine {
 
     /// Plan the next record from the folder listing `disk_json`:
     /// `{path: {"sha", "size", "mtime", "text"?: string, "bytes"?: b64, "blob"?: object, "dir"?: true, "keep"?: true, "from"?: string}}`.
-    /// `from`: a renamed note's path at the last sync (not in the listing itself any more).
+    /// `from`: a renamed note's path at the last sync (if that is in the listing, it is a new file there).
     /// `keep`: unchanged since the last sync (same sha as `synced()`), so no content is needed.
     /// Returns JSON `{"seq", "entries", "done"}` or nothing (`undefined` in JS) if there is nothing to send.
     /// `disk_json` null: plan the next record from the same listing (after `pushed`), so a push of

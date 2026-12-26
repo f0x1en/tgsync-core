@@ -362,6 +362,7 @@ old path lands in the renamed note. The `base` of the `delete` is the sha the tr
 not read yet, earlier in the log, does: the `delete` is ignored and the note stays at the old path, with both edits (step 3
 below). The writer sees that when it reads its own record back, and sends the rename again, unless someone else renamed or
 deleted the note, or the new path is taken. Readers need nothing new for this.
+A new note already at the old path goes out as a new `doc`, in the next record.
 
 **New note, made on two devices at once:** if the writer's new note comes back as a conflict copy, of a path that had nothing in the
 tree when the record was written, the writer puts the lines of both in the note at the path (an ordinary edit of it) and sends a
@@ -370,6 +371,7 @@ changed in the last day, at most 20 at once: older ones, or many, are copies of 
 
 **Materialize:** a note file unchanged since the last sync, whose path left the tree, and whose doc (it was at that path, and
 has the synced text as a version) is now at a path with no file: rename the file, then write the new text if it differs.
+Other files: one to delete, unchanged here, and one to write with the same sha at a path with no file: rename it.
 
 **Replay** (in log order, after the record checks of sections 9 and 12):
 1. Import the update into doc `doc` (create it if new). A bad update skips the entry. Documents are

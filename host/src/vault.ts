@@ -79,6 +79,8 @@ interface Local {
   /** "msg.index" -> [doc, text sha] for note versions (restore). */
   versions: { [rev: string]: [string, string] };
   problems: [number | null, string][];
+  /** "msg.index" of deletes that were half of a rename (attachments; a note keeps its doc). */
+  moved?: string[];
   /** Big-file uploads not yet in a posted record, to resume after an interruption. */
   uploads?: { [path: string]: Upload };
   /** Join requests read so far, up to message `to`: each look reads only newer ones (they come down one by one, slowly). */
@@ -107,6 +109,8 @@ interface Pulled {
   applied: [number, number, number, string, [string, string, string | null]][];
   text_versions: [number, number, string, string][];
   problems: [number, string][];
+  /** Deletes that were half of a rename (not notes): [msg id, entry index]. */
+  moved: [number, number][];
 }
 interface Joining { vault_id: string; recipient: string; name: string; signer?: string | null }
 
@@ -383,6 +387,7 @@ export class Vault {
       if (op === "conflict" && copy !== null) rep.conflicts.push([path, copy]);
     }
     for (const [id, i, doc, sha] of r.text_versions) this.state.d.versions[`${id}.${i}`] = [doc, sha];
+    if (r.moved.length) this.state.d.moved = [...this.state.d.moved ?? [], ...r.moved.map(([id, i]) => `${id}.${i}`)];
     for (const [id, what] of r.problems) {
       rep.problems.push(`msg ${id}: ${what}`);
       this.state.addProblem(id, what);
@@ -670,7 +675,7 @@ export class Vault {
     await this.post(rep, files, unreadable, content, moves, true);
     const left = parse<Synced>(this.engine.synced());
     for (const [to, from] of told) {
-      if (moves.get(to) === from && left[from]) continue; // its new name could not be read: next time
+      if (moves.get(to) === from && left[from] && !left[to]) continue; // its new name could not be read: next time
       if (this.renamed.get(to) === from) this.renamed.delete(to); // not one renamed meanwhile
     }
     delete this.state.d.uploads; // all posted: nothing to resume
@@ -682,12 +687,13 @@ export class Vault {
   private findMoves(files: Map<string, Scanned>, unreadable: Set<string>, synced: Synced, told: Map<string, string>): Map<string, string> {
     const out = new Map<string, string>(), left = new Map<string, string[]>(), fresh = new Map<string, string[]>();
     const gone = new Set(Object.keys(synced).filter((p) => isTextPath(p) && synced[p] !== "dir" && !files.has(p) && !unreadable.has(p)));
-    if (!gone.size) return out;
+    if (!gone.size && !told.size) return out;
     const add = (m: Map<string, string[]>, sha: string, p: string) => m.set(sha, [...m.get(sha) ?? [], p]);
     for (const [p, f] of files) {
       if (synced[p] || !isTextPath(p) || f.sha === "dir") continue;
       const from = told.get(p);
-      if (from && gone.delete(from)) out.set(p, from);
+      const retaken = from && synced[from] && synced[from] !== "dir" && isTextPath(from) && files.has(from) && files.get(from)!.sha !== synced[from]; // a new note has the old name already
+      if (from && (gone.delete(from) || retaken)) out.set(p, from);
       else if (f.st?.size) add(fresh, f.sha, p); // empty notes are all alike
     }
     for (const p of gone) if (fresh.has(synced[p])) add(left, synced[p], p);
@@ -849,14 +855,22 @@ export class Vault {
       rep.deleted.push(p);
       await this.pruneEmpty(parentOf(onDisk(p)), tree);
     };
-    // only the case of a name changed (the core says delete and write): rename the file, so an open note stays open
-    const recased = new Set<Op>();
+    // Only the case of a name changed, or an attachment was renamed (the core says delete and write): rename the file, so an
+    // open one stays open and nothing is downloaded.
+    const recased = new Set<Op>(), gone = new Map<string, Op[]>();
+    for (const d of plan.ops) {
+      const f = d.op === "delete" ? files.get(d.path) : undefined;
+      if (f?.st?.size) gone.set(f.sha, [...gone.get(f.sha) ?? [], d]);
+    }
     for (const w of plan.ops) {
-      const from = w.op !== "write" || files.has(w.path) ? undefined : plan.ops.find((d) => d.op === "delete" && d.path.toLowerCase() === w.path.toLowerCase());
+      if (w.op !== "write" || files.has(w.path)) continue;
+      const low = w.path.toLowerCase(), same = w.text === null ? gone.get(w.sha)?.find((d) => d.op === "delete") : undefined;
+      const from = plan.ops.find((d) => d.op === "delete" && d.path.toLowerCase() === low) ?? same;
       if (!from) continue;
       from.op = "move"; from.from = from.path; from.path = w.path;
       recased.add(from);
     }
+    plan.ops = [...plan.ops.filter((op) => op.op === "move"), ...plan.ops.filter((op) => op.op !== "move")]; // before their writes
     const total = plan.ops.filter((op) => op.op !== "move" && !this.ignores(op.path) && !unreadable.has(op.path)).length;
     const writes = plan.ops.filter((op) => op.op === "write" && !this.ignores(op.path));
     if (writes.length) {
@@ -881,7 +895,7 @@ export class Vault {
           await unchanged(from);
           const was = files.get(from)!;
           const there = await this.files.stat(to); // another case of the name may be the same file
-          if ((there && !(recased.has(op) && there.size === was.st?.size && there.mtime === was.st.mtime)) || !await this.files.stat(was.raw)) throw new ChangedHere();
+          if ((there && !(from.toLowerCase() === to.toLowerCase() && recased.has(op) && there.size === was.st?.size && there.mtime === was.st.mtime)) || !await this.files.stat(was.raw)) throw new ChangedHere();
           await this.files.move(was.raw, to);
           const st = await this.files.stat(to);
           files.delete(from);
@@ -1084,18 +1098,18 @@ export class Vault {
   }
 
   /** Files deleted and not back since, newest first, each with its last uploaded version
-   *  (`rev`, for restoreVersion()) and the log entry of the delete (`del`, see log()). A renamed file shows here
-   *  under its old name. `prefix` (a folder or file) and `by` (a member id): only those, before `limit`. */
+   *  (`rev`, for restoreVersion()) and the log entry of the delete (`del`, see log()). Not the old names of renamed files. `prefix` (a folder or file) and `by` (a member id): only those, before `limit`. */
   async deleted(limit = 200, prefix = "", by = "") {
     const dir = prefix.replace(/\/+$/, ""), under = (p: string) => !dir || p === dir || p.startsWith(dir + "/");
     const names = this.memberNames();
     const tree = parse<Tree>(this.engine.tree());
-    const del = new Map<string, LogRow>(), put = new Map<string, LogRow>();
+    const del = new Map<string, LogRow>(), put = new Map<string, LogRow>(), at = new Map<string, string>(), moved = new Set(this.state.d.moved); // at: a note's doc -> its last name
     for (const r of [...this.state.d.log].sort((a, b) => a[0] - b[0] || a[1] - b[1])) {
       if (r[4] === "delete") del.set(r[5], r);
-      else if (r[4] === "put") put.set(r[5], r);
+      else if (r[4] === "put") { put.set(r[5], r); const doc = this.docOf(r); if (doc) at.set(doc, r[5]); }
     }
-    return [...del].filter(([p, r]) => !tree[p] && put.has(p) && under(p) && (!by || r[3] === by))
+    const renamed = (p: string, r: LogRow) => moved.has(`${r[0]}.${r[1]}`) || (at.get(this.docOf(put.get(p)!) ?? "") ?? p) !== p;
+    return [...del].filter(([p, r]) => !tree[p] && put.has(p) && !renamed(p, r) && under(p) && (!by || r[3] === by))
       .sort(([, a], [, b]) => b[0] - a[0] || b[1] - a[1]).slice(0, limit)
       .map(([p, [msg, i, ts, a]]) => { const v = put.get(p)!; return { path: p, ts, who: names.get(a) ?? a.slice(0, 8), by: a, rev: `${v[0]}.${v[1]}`, del: `${msg}.${i}` }; });
   }
