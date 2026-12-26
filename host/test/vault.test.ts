@@ -875,6 +875,13 @@ test("a renamed attachment is renamed on the other device, not downloaded again;
   await a.vault.addMember(il.recipient, "late", w.signerOf(il.signing));
   late.vault = await Vault.join(new NodeFiles(late.root), il, ch.transport(), a.vault.vaultId!);
   for (const p of [a, b, late]) assert.deepEqual((await p.vault.deleted()).map((d) => d.path), ["bin.png"]);
+  const file = join(b.root, ".tgsync/local.json"), old = JSON.parse(await readFile(file, "utf8")); // as 0.3.35 left it: looked up once
+  assert.equal(old.moved.length, 2);
+  delete old.moved;
+  await writeFile(file, JSON.stringify(old)); await reopen(b, ch, "bob");
+  assert.equal((await b.vault.deleted()).length, 3);
+  await sync(b);
+  assert.deepEqual((await b.vault.deleted()).map((d) => d.path), ["bin.png"]);
   await unlink(join(a.root, "new.md")); await unlink(join(a.root, "img/pic 2.png")); await sync(a); await sync(b);
   assert.deepEqual((await b.vault.deleted()).map((d) => d.path).sort(), ["bin.png", "img/pic 2.png", "new.md"]);
   assert.equal((await b.vault.pushChanges()).pushed, 0);

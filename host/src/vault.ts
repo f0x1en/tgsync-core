@@ -79,7 +79,7 @@ interface Local {
   /** "msg.index" -> [doc, text sha] for note versions (restore). */
   versions: { [rev: string]: [string, string] };
   problems: [number | null, string][];
-  /** "msg.index" of deletes that were half of a rename (attachments; a note keeps its doc). */
+  /** "msg.index" of deletes that were half of a rename (attachments; a note keeps its doc). Missing: saved by 0.3.35 or older, see oldMoves(). */
   moved?: string[];
   /** Big-file uploads not yet in a posted record, to resume after an interruption. */
   uploads?: { [path: string]: Upload };
@@ -359,6 +359,10 @@ export class Vault {
    *  filled in as things happen, so the caller has what was done even if this throws. */
   async pull(rep = newReport()): Promise<Report> {
     let fed = 0;
+    if (!this.state.d.moved) {
+      this.state.d.moved = await this.oldMoves();
+      await this.state.save();
+    }
     const joining = this.engine.cursor() === 0;
     for (let pass = 0; pass < 2; pass++) {
       this.engine.beginPass();
@@ -405,6 +409,24 @@ export class Vault {
       throw new VaultError("This vault uses a newer tgsync, so syncing stopped. Update tgsync: in Obsidian, Settings → Community plugins → Check for updates; on the web, reload the page.");
     }
     return rep;
+  }
+
+  /** Attachments renamed before this device kept `moved`: looked up once, in the records that list them as deleted. */
+  private async oldMoves(): Promise<string[]> {
+    const plain = (p: string) => !isTextPath(p), out: string[] = [];
+    const puts = new Set(this.state.d.log.filter((r) => r[4] === "put" && plain(r[5])).map((r) => r[0]));
+    const byMsg = new Map<number, number[]>();
+    for (const d of await this.deleted(Infinity)) {
+      const [msg, i] = d.del.split(".").map(Number);
+      if (plain(d.path) && puts.has(msg)) byMsg.set(msg, [...byMsg.get(msg) ?? [], i]);
+    }
+    for (const [msg, is] of byMsg) {
+      try {
+        const { entries } = parse<{ entries: { op: string; sha?: string; base?: string }[] }>(this.engine.openRecord(await this.transport.fetch(msg)));
+        out.push(...is.filter((i) => entries.some((e) => e.op === "put" && e.sha === entries[i].base)).map((i) => `${msg}.${i}`));
+      } catch (e) { if (e instanceof OfflineError) throw e; } // gone from the group: stays listed
+    }
+    return out;
   }
 
   // ------------------------------------------------------------- local scan
