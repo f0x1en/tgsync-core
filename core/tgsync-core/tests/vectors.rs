@@ -71,15 +71,8 @@ fn identities() {
 }
 
 #[test]
-fn record_and_chunk() {
+fn chunk() {
     let v = v();
-    let r = &v["record"];
-    let rec = oplog::decode_record(&ring(r["epoch"].as_u64().unwrap(), &r["key"]), &x(&r["blob"])).unwrap();
-    assert_eq!(rec.author, s(&r["author"]));
-    assert_eq!(rec.seq, r["seq"].as_u64().unwrap());
-    assert_eq!(rec.ts, r["ts"].as_f64().unwrap());
-    assert_eq!(&Value::from(rec.entries), &r["entries"]);
-    assert_eq!(rec.payload, x(&r["payload"]));
     let c = &v["chunk"];
     let (idx, count) = (c["index"].as_u64().unwrap() as u32, c["count"].as_u64().unwrap() as u32);
     let got = oplog::open_chunk(&ring(1, &c["key"]), s(&c["file_id"]), idx, count, &x(&c["blob"])).unwrap();
@@ -125,91 +118,7 @@ fn paths_and_conflict_names() {
     }
 }
 
-use tgsync_core::descriptor::{self, Identity};
 use tgsync_core::tree::{Applied, Tree};
-
-fn ident(v: &Value, who: &str) -> Identity {
-    let i = &v["identities"][who];
-    Identity::new(s(&i["secret"]), s(&i["recipient"]))
-}
-
-#[test]
-fn descriptor_sequence() {
-    let v = v();
-    let d = &v["descriptors"];
-    for who in ["alice", "bob"] {
-        let me = ident(&v, who);
-        let mut ring = KeyRing::new();
-        let seq = d["sequence"].as_array().unwrap();
-        let want = d[format!("expect_{who}")].as_array().unwrap();
-        assert_eq!(seq.len(), want.len());
-        for (data, want) in seq.iter().zip(want) {
-            let got = descriptor::accept(s(data).as_bytes(), &me, &mut ring, Some(s(&d["vault_id"])), false, None).unwrap();
-            if want == "excluded" {
-                assert!(got.is_none(), "{who}: expected excluded");
-            } else {
-                let got = got.unwrap();
-                assert_eq!(u64::from(got.epoch), want["epoch"].as_u64().unwrap());
-                let names: Vec<&str> = got.members.iter().map(|m| m.name.as_str()).collect();
-                let want_names: Vec<&str> = want["members"].as_array().unwrap().iter().map(s).collect();
-                assert_eq!(names, want_names);
-            }
-        }
-        if who == "alice" {
-            assert_eq!(hex::encode(ring.key(2).unwrap()), s(&d["epoch2_key"]));
-        }
-    }
-}
-
-#[test]
-fn forged_descriptor_rejected() {
-    let v = v();
-    let d = &v["descriptors"];
-    let me = ident(&v, "alice");
-    let mut ring = KeyRing::new();
-    descriptor::accept(
-        s(&d["sequence"][0]).as_bytes(),
-        &me,
-        &mut ring,
-        Some(s(&d["vault_id"])),
-        false,
-        None,
-    )
-    .unwrap();
-    let before = ring.clone();
-    assert!(descriptor::accept(
-        s(&d["forged_after_d1"]).as_bytes(),
-        &me,
-        &mut ring,
-        Some(s(&d["vault_id"])),
-        false,
-        None
-    )
-    .is_err());
-    assert_eq!(ring, before, "a rejected descriptor must not change the ring");
-}
-
-#[test]
-fn descriptor_roundtrip() {
-    let v = v();
-    let (alice, bob) = (ident(&v, "alice"), ident(&v, "bob"));
-    let mut ring = KeyRing::new();
-    ring.add(1, &[7u8; 32]).unwrap();
-    let members = [
-        descriptor::Member::new(&alice.recipient, "alice ü"),
-        descriptor::Member::new(&bob.recipient, "bob"),
-    ];
-    let mut n = 0u8;
-    let mut nonce = || {
-        n += 1;
-        [n; 12]
-    };
-    let data = descriptor::build(&ring, "a1b2c3d4e5f60718", &members, None, 1_762_850_000, None, &mut nonce).unwrap();
-    let mut bob_ring = KeyRing::new();
-    let got = descriptor::accept(&data, &bob, &mut bob_ring, None, false, None).unwrap().unwrap();
-    assert_eq!(got.members, members);
-    assert_eq!(bob_ring, ring);
-}
 
 #[test]
 fn replay() {

@@ -80,7 +80,7 @@ fn record(log: &mut Log, r: &Replica, synced: &mut Map, files: &mut Map, notes: 
         payload: push.payload,
         signer: None,
     };
-    encode_record(keys, &rec, &log.nonce(), r.me.signing.as_ref()).unwrap()
+    encode_record(keys, &rec, &log.nonce(), r.me.signing.as_ref().unwrap()).unwrap()
 }
 
 fn main() {
@@ -112,7 +112,7 @@ fn main() {
         viewers: &[],
         key: b.signing.as_ref().unwrap(),
     };
-    let d = descriptor::build(&rb.keys, vid, &people, None, 1_762_850_002, Some(signing), &mut || log.nonce()).unwrap();
+    let d = descriptor::build(&rb.keys, vid, &people, None, 1_762_850_002, signing, &mut || log.nonce()).unwrap();
     log.post('d', d, "bob, not an admin, tries to add mallory: rejected");
 
     // 4-6: notes. alice writes n.md; then both edit it from the same version: merged.

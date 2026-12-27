@@ -139,7 +139,7 @@ fn vault_keeps_resends_until_posted_and_never_writes_unsigned_records() {
     assert_eq!(v.resend.len(), 1, "kept until the record is posted");
     v.pushed(&plan);
     assert!(v.resend.is_empty());
-    // An identity without a signing key cannot write in this (v2) vault.
+    // An identity without a signing key cannot write.
     v.replica.me.signing = None;
     v.resend.push(Resend {
         entry: serde_json::json!({"op": "mkdir", "path": "y"}),
@@ -168,46 +168,6 @@ fn a_join_request_cannot_borrow_someone_elses_signing_key() {
         .to_string();
     assert!(e.contains("broken signing key"), "{e}");
     assert!(members::add(&ra, &b.recipient, "bob", b.signer().as_deref(), 2, &mut g.n()).is_ok());
-}
-
-#[test]
-fn in_an_old_v1_vault_any_member_adds_and_removes() {
-    use tgsync_core::crypto::KeyRing;
-    use tgsync_core::descriptor::{build, Member};
-    let (a, b, c) = (person(1), person(2), person(3));
-    let mut g = Group(vec![], 0);
-    let mut ring = KeyRing::new();
-    ring.add(1, &[4; 32]).unwrap();
-    let d = build(
-        &ring,
-        "00112233aabbccdd",
-        &[Member::new(&a.recipient, "alice"), Member::new(&b.recipient, "bob")],
-        None,
-        1,
-        None,
-        &mut g.n(),
-    )
-    .unwrap();
-    g.post(d);
-    let mut rb = Replica::new(b.clone(), None);
-    g.pull(&mut rb);
-    assert!(rb.admins.is_none());
-    // bob is not the creator, and there are no admins: v1 rules let him add carol and remove alice.
-    let d = members::add(&rb, &c.recipient, "carol", None, 2, &mut g.n()).unwrap();
-    g.post(d);
-    g.pull(&mut rb);
-    assert_eq!(rb.members.len(), 3);
-    let d = members::remove(&rb, "alice", &[5; 32], 3, &mut g.n()).unwrap();
-    g.post(d);
-    let mut ra = Replica::new(a.clone(), None);
-    g.pull(&mut ra);
-    g.pull(&mut rb);
-    assert_eq!(rb.members.len(), 2);
-    assert!(rb.keys.has(2) && !ra.keys.has(2), "the key rotated without alice");
-    assert!(members::give_admin(&rb, "carol", 4, &mut g.n())
-        .unwrap_err()
-        .to_string()
-        .contains("no admins"));
 }
 
 #[test]
@@ -312,7 +272,7 @@ fn owners_admins_and_plain_members() {
             viewers: &[],
             key: b.signing.as_ref().unwrap(),
         };
-        let msg = build(&rb.keys, "00112233aabbccdd", &rb.members, None, 5, Some(sg), &mut g.n()).unwrap();
+        let msg = build(&rb.keys, "00112233aabbccdd", &rb.members, None, 5, sg, &mut g.n()).unwrap();
         g.post(msg);
     };
     forged(&mut g, &both, Some(std::slice::from_ref(&bs))); // bob makes himself the owner instead of alice
@@ -335,7 +295,7 @@ fn owners_admins_and_plain_members() {
         viewers: &[],
         key: b.signing.as_ref().unwrap(),
     };
-    let msg = build(&ring, "00112233aabbccdd", &keep, Some(2), 6, Some(sg), &mut g.n()).unwrap();
+    let msg = build(&ring, "00112233aabbccdd", &keep, Some(2), 6, sg, &mut g.n()).unwrap();
     g.post(msg);
     g.pull(&mut ra);
     assert!(!ra.removed && !ra.keys.has(3), "alice is still in");

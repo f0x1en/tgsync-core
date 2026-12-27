@@ -75,9 +75,9 @@ cd core && cargo run --release -p tgsync-sim -- --start 1234 --seeds 1   # repla
 | Crate / file | What it does |
 |---|---|
 | `tgsync-core/src/crypto.rs` | Seal/open, subkeys, key ring, fingerprints, member ids (PROTOCOL.md 2-3) |
-| `descriptor.rs` | Descriptors v1 and v2 (admins, Ed25519), `accept`, `inspect` (membership history) |
+| `descriptor.rs` | Descriptors (admins, Ed25519), `accept`, `inspect` (membership history) |
 | `members.rs` | Create a vault, add/remove members (key rotation), give/drop admin |
-| `oplog.rs` | Records v1/v2 (signed), chunks |
+| `oplog.rs` | Records (signed), chunks |
 | `tree.rs` | Deterministic replay of entries into the file tree, conflict copies |
 | `text.rs` | Notes merged with the Loro CRDT (PROTOCOL.md 13) |
 | `replica.rs` | One client's view: feeds messages in order, record checks (PROTOCOL.md 12), save/load |
@@ -168,8 +168,7 @@ records as needed -> `pull()`. `status`: `fetchChanges()` -> `status()` + `incom
   action and fault: Telegram showing new messages late, refusing uploads (flood wait), delivering
   one twice; clients crashing between posting and saving, restarting from saved state; junk and
   bit-flipped messages; exact re-posts of old messages; members posting malformed or forged
-  records; the admin removing and re-adding members (key rotation) while others keep writing; every
-  fifth seed is an old (v1) vault run in compatibility mode. After the clients settle it checks that every replica holds the same
+  records; the admin removing and re-adding members (key rotation) while others keep writing. After the clients settle it checks that every replica holds the same
   tree and notes, every folder equals its tree, every upload a member marked as done survived (or was
   knowingly replaced), every note edit is merged into its document, and (secrecy) every applied record
   was sealed with the newest key and signed by its author, a member at that point. 10 000 seeds x 200 steps pass; a

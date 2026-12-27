@@ -116,9 +116,9 @@ pub struct Replica {
     pub vault_id: Option<String>,
     pub keys: KeyRing,
     pub members: Vec<Member>,
-    /// Admins of the last accepted v2 descriptor (`None` until the vault has one).
+    /// Admins of the last accepted descriptor (`None` until there is one).
     pub admins: Option<Vec<String>>,
-    /// Owners of the last accepted v2 descriptor: admins who may also change admins and owners.
+    /// Owners of the last accepted descriptor: admins who may also change admins and owners.
     pub owners: Option<Vec<String>>,
     /// Viewers (read-only members) of the last accepted v3 descriptor.
     pub viewers: Option<Vec<String>>,
@@ -216,11 +216,9 @@ impl Replica {
     /// Members, admins and owners from a descriptor that includes us.
     fn take_roles(&mut self, d: descriptor::Descriptor) {
         self.members = d.members;
-        if d.admins.is_some() {
-            self.admins = d.admins;
-            self.owners = d.owners;
-            self.viewers = d.viewers;
-        }
+        self.admins = Some(d.admins);
+        self.owners = Some(d.owners);
+        self.viewers = d.viewers;
     }
 
     /// A `text` entry: import its Loro update, then place the note in the tree.
@@ -318,15 +316,12 @@ impl Replica {
         self.history.iter().rev().find(|(at, _)| *at < id).map(|(_, s)| s)
     }
 
-    /// In a vault with admins (v2), records must be signed by a member at their position and sealed
+    /// Records must be signed by a member at their position and sealed
     /// with the newest key at that position (PROTOCOL.md section 12).
     fn check_record(&self, id: i64, body: &[u8], rec: &crate::oplog::Record) -> Result<(), &'static str> {
         let Some(snap) = self.snapshot_at(id) else { return Ok(()) };
-        if snap.admins.is_none() {
-            return Ok(()); // v1 vault: records are not signed
-        }
         let Some(signer) = &rec.signer else {
-            return Err("unsigned record in a vault that has admins");
+            return Err("unsigned record"); // (decoding refuses these already)
         };
         if !snap
             .members
@@ -440,17 +435,16 @@ impl Replica {
                 x.as_array()
                     .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect())
             };
-            let admins = list(&h[3]);
             let owners = h.get(4).and_then(list);
-            stale |= admins.is_some() && owners.is_none();
+            stale |= owners.is_none();
             let members = h[2].as_array().ok_or_else(bad)?.iter().map(member).collect();
             r.history.push((
                 h[0].as_i64().ok_or_else(bad)?,
                 Snapshot {
                     epoch: h[1].as_u64().ok_or_else(bad)? as u32,
                     members,
-                    admins,
-                    owners,
+                    admins: list(&h[3]).unwrap_or_default(),
+                    owners: owners.unwrap_or_default(),
                     viewers: h.get(5).and_then(list),
                 },
             ));
@@ -491,12 +485,11 @@ impl Replica {
         }
         match kind {
             KIND_DESCRIPTOR if id > self.desc_seen => {
-                // (A v1 vault has no admins to sign it: there any newer version stops us.)
                 let newer = descriptor::parse(body).is_err_and(|e| e.to_string().starts_with(descriptor::NEWER));
-                let real = match &self.admins {
-                    Some(admins) => descriptor::newer_is_real(body, self.vault_id.as_deref(), admins),
-                    None => self.has_keys(),
-                };
+                let real = self
+                    .admins
+                    .as_ref()
+                    .is_some_and(|admins| descriptor::newer_is_real(body, self.vault_id.as_deref(), admins));
                 if newer && real {
                     self.newer = true;
                     rep.problems.push((id, format!("{}.", descriptor::NEWER)));
@@ -539,7 +532,7 @@ impl Replica {
                             // fingerprint is right but whose newest key the real members do not have.
                             let other_key = self.flush_history();
                             let fits = !other_key && self.history.last().is_some_and(|(at, _)| *at == id);
-                            if first && self.admins.is_some() && !fits {
+                            if first && !fits {
                                 self.forget_keys();
                                 self.vault_id = vault_id;
                                 rep.problems

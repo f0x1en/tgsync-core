@@ -153,8 +153,6 @@ pub struct Sim {
     promised: Vec<(usize, i64, String, Option<String>)>,
     /// (client, record msg id at that time, path) for every local edit or delete.
     touched: Vec<(usize, i64, String)>,
-    /// A protocol v1 vault (see `with_version`).
-    v1: bool,
     /// Files renamed on disk because someone else renamed the note.
     moves: usize,
     /// Message ids of odd records (see `weird_record`): no edit in them has to survive.
@@ -163,8 +161,6 @@ pub struct Sim {
     /// gone then (as with the real host); the text they carried is still in its folder and goes up
     /// again as new notes.
     rejoined: Vec<(usize, i64)>,
-    /// v1: notes travel as plain puts, so their text is looked up by sha when written back.
-    texts_by_sha: BTreeMap<String, String>,
     /// (client, record msg id, doc, Loro update) for every note upload marked as done.
     text_promised: Vec<(usize, i64, String, Vec<u8>)>,
 }
@@ -195,40 +191,18 @@ fn person(rng: &mut Rng) -> Identity {
 
 impl Sim {
     pub fn new(seed: u64, n_clients: usize) -> Self {
-        Self::with_version(seed, n_clients, false)
-    }
-
-    /// `v1`: a protocol v1 vault (no admins, unsigned records, notes sent as plain puts), as made by
-    /// older clients; the core must keep it working the v1 way (PROTOCOL.md section 14).
-    pub fn with_version(seed: u64, n_clients: usize, v1: bool) -> Self {
         assert!(n_clients >= 1, "a simulation needs at least one client");
         let mut rng = Rng::new(seed);
         let people: Vec<Identity> = (0..n_clients).map(|_| person(&mut rng)).collect();
         let key = rng.bytes::<32>();
         let mut group = vec![];
-        if v1 {
-            let mut ring = tgsync_core::crypto::KeyRing::new();
-            ring.add(1, &key).unwrap();
-            let all: Vec<_> = people
-                .iter()
-                .enumerate()
-                .map(|(i, p)| tgsync_core::descriptor::Member::new(&p.recipient, &format!("c{i}")))
-                .collect();
-            let d = tgsync_core::descriptor::build(&ring, "5eed5eed5eed5eed", &all, None, 0, None, &mut || rng.bytes()).unwrap();
-            group.push((1, KIND_DESCRIPTOR, d));
-        }
-        let mut post = |d: Vec<u8>| {
-            let id = group.len() as i64 + 1;
-            group.push((id, KIND_DESCRIPTOR, d));
-        };
-        if !v1 {
-            post(members::create(&people[0], "c0", "5eed5eed5eed5eed", &key, 0, &mut || rng.bytes()).unwrap());
-        }
+        let d = members::create(&people[0], "c0", "5eed5eed5eed5eed", &key, 0, &mut || rng.bytes()).unwrap();
+        group.push((1, KIND_DESCRIPTOR, d));
         // The admin adds everyone else (as it would after their join requests).
         let mut admin = Replica::new(people[0].clone(), None);
         let mut rep = Report::default();
         admin.feed(1, KIND_DESCRIPTOR, &group[0].2, &mut rep);
-        for (i, p) in people.iter().enumerate().skip(1).filter(|_| !v1) {
+        for (i, p) in people.iter().enumerate().skip(1) {
             let d = members::add(&admin, &p.recipient, &format!("c{i}"), p.signer().as_deref(), 0, &mut || {
                 rng.bytes()
             })
@@ -238,7 +212,7 @@ impl Sim {
             group.push((id, KIND_DESCRIPTOR, d));
         }
         // c1 is a plain admin: it may let people in and remove plain members, never take over (overreach).
-        if !v1 && people.len() > 1 {
+        if people.len() > 1 {
             let d = members::give_admin(&admin, "c1", 0, &mut || rng.bytes()).unwrap();
             group.push((group.len() as i64 + 1, KIND_DESCRIPTOR, d));
         }
@@ -261,11 +235,9 @@ impl Sim {
             promised: vec![],
             touched: vec![],
             text_promised: vec![],
-            v1,
             moves: 0,
             odd: BTreeSet::new(),
             rejoined: vec![],
-            texts_by_sha: BTreeMap::new(),
         }
     }
 
@@ -294,7 +266,7 @@ impl Sim {
             self.weird_record(c);
             return;
         }
-        if !self.v1 && self.faults && self.clients.len() > 1 && self.rng.chance(20) {
+        if self.faults && self.clients.len() > 1 && self.rng.chance(20) {
             self.overreach();
             return;
         }
@@ -345,7 +317,7 @@ impl Sim {
             key: &key,
         };
         let rng = &mut self.rng;
-        let d = tgsync_core::descriptor::build(&ring, vid, &people, proof, 0, Some(sg), &mut || rng.bytes()).unwrap();
+        let d = tgsync_core::descriptor::build(&ring, vid, &people, proof, 0, sg, &mut || rng.bytes()).unwrap();
         self.trace.push(format!("c1, a plain admin, tries to take over (way {how})"));
         self.post(KIND_DESCRIPTOR, d);
     }
@@ -358,17 +330,8 @@ impl Sim {
         let target = self.clients[k].vault.replica.me.recipient.clone();
         if self.clients[0].vault.replica.members.iter().any(|m| m.recipient == target) {
             let key = self.rng.bytes::<32>();
-            let Sim { clients, rng, v1, .. } = self;
-            let desc = if *v1 {
-                let a = &clients[0].vault.replica;
-                let mut ring = a.keys.clone();
-                let old = ring.current_epoch().unwrap();
-                ring.add(old + 1, &key).unwrap();
-                let keep: Vec<_> = a.members.iter().filter(|m| m.recipient != target).cloned().collect();
-                tgsync_core::descriptor::build(&ring, "5eed5eed5eed5eed", &keep, Some(old), 0, None, &mut || rng.bytes()).unwrap()
-            } else {
-                members::remove(&clients[0].vault.replica, &target, &key, 0, &mut || rng.bytes()).unwrap()
-            };
+            let Sim { clients, rng, .. } = self;
+            let desc = members::remove(&clients[0].vault.replica, &target, &key, 0, &mut || rng.bytes()).unwrap();
             self.trace.push(format!("c0 removes c{k}"));
             self.post(KIND_DESCRIPTOR, desc);
         } else {
@@ -379,23 +342,16 @@ impl Sim {
     /// The admin adds c{k} back; c{k} joins afresh (new replica, nothing synced, files kept).
     fn churn_add(&mut self, k: usize) {
         let me = self.clients[k].vault.replica.me.clone();
-        let Sim { clients, rng, v1, .. } = self;
-        let desc = if *v1 {
-            let a = &clients[0].vault.replica;
-            let mut all = a.members.clone();
-            all.push(tgsync_core::descriptor::Member::new(&me.recipient, &format!("c{k}")));
-            tgsync_core::descriptor::build(&a.keys, "5eed5eed5eed5eed", &all, None, 0, None, &mut || rng.bytes()).unwrap()
-        } else {
-            members::add(
-                &clients[0].vault.replica,
-                &me.recipient,
-                &format!("c{k}"),
-                me.signer().as_deref(),
-                0,
-                &mut || rng.bytes(),
-            )
-            .unwrap()
-        };
+        let Sim { clients, rng, .. } = self;
+        let desc = members::add(
+            &clients[0].vault.replica,
+            &me.recipient,
+            &format!("c{k}"),
+            me.signer().as_deref(),
+            0,
+            &mut || rng.bytes(),
+        )
+        .unwrap();
         // The host makes a new engine on a re-join: nothing synced, no re-send queue. The last seq it
         // posted is kept with the profile, outside the folder, so it carries over.
         let seq = self.clients[k].vault.sent_seq;
@@ -471,9 +427,8 @@ impl Sim {
             entries.push(e);
         }
         let seq = v.next_seq();
-        // Sometimes in another member's name, signed with our own key: a forgery. Only in v2 vaults:
-        // v1 records are not authenticated, so there any member can write as anyone (a known v1 limit).
-        let author = if !self.v1 && self.rng.chance(30) {
+        // Sometimes in another member's name, signed with our own key: a forgery.
+        let author = if self.rng.chance(30) {
             self.clients[self.rng.below(self.clients.len())].vault.replica.me.id()
         } else {
             v.replica.me.id()
@@ -487,11 +442,7 @@ impl Sim {
             signer: None,
         };
         let nonce = self.rng.bytes();
-        let signing = if v.replica.admins.is_some() {
-            v.replica.me.signing.as_ref()
-        } else {
-            None
-        }; // v1: unsigned
+        let signing = v.replica.me.signing.as_ref().unwrap();
         let body = tgsync_core::oplog::encode_record(&v.replica.keys, &rec, &nonce, signing).unwrap();
         self.clients[c].vault.sent_seq = seq;
         self.trace.push(format!("c{c} posts an odd record (seq {seq})"));
@@ -543,7 +494,6 @@ impl Sim {
             self.trace.push(format!("c{c} edit {path}: insert {word} at {at}"));
             self.touched.push((c, self.group.len() as i64, path.clone()));
             let text = ws.join(" ");
-            self.texts_by_sha.insert(sha_hex(&text), text.clone());
             self.clients[c].disk.insert(path, text);
             return;
         }
@@ -712,7 +662,6 @@ impl Sim {
 
     /// Write the tree to disk as the vault plans it.
     fn materialize(&mut self, c: usize) {
-        let texts = &self.texts_by_sha;
         let cl = &mut self.clients[c];
         let disk: BTreeMap<String, String> = cl
             .disk
@@ -723,8 +672,6 @@ impl Sim {
         for op in ops {
             match op {
                 DiskOp::Write { path, text: Some(t), .. } => cl.disk.insert(path, t),
-                // v1: a note came as a plain put; its text is known by its sha.
-                DiskOp::Write { path, sha, .. } if is_text_path(&path) => cl.disk.insert(path, texts.get(&sha).cloned().unwrap_or(sha)),
                 DiskOp::Write { path, sha, .. } => cl.disk.insert(path, sha),
                 DiskOp::Move { from, to } => {
                     let text = cl.disk.remove(&from).expect("a move of a file that is not there");
@@ -786,16 +733,14 @@ impl Sim {
                 return Err(format!("clients never settle (they keep uploading):\n  {}", why.join("\n  ")));
             }
         }
-        if !self.v1 {
-            let owner = self.clients[0].vault.replica.me.signer();
-            for (i, cl) in self.clients.iter().enumerate() {
-                let r = &cl.vault.replica;
-                if r.owners.as_deref() != owner.as_ref().map(std::slice::from_ref) || r.removed {
-                    return Err(format!(
-                        "c{i}: c0 should be the only owner and nobody removed, got owners {:?}",
-                        r.owners
-                    ));
-                }
+        let owner = self.clients[0].vault.replica.me.signer();
+        for (i, cl) in self.clients.iter().enumerate() {
+            let r = &cl.vault.replica;
+            if r.owners.as_deref() != owner.as_ref().map(std::slice::from_ref) || r.removed {
+                return Err(format!(
+                    "c{i}: c0 should be the only owner and nobody removed, got owners {:?}",
+                    r.owners
+                ));
             }
         }
         for (i, cl) in self.clients.iter().enumerate() {
@@ -847,18 +792,7 @@ impl Sim {
                     diff.join("\n  ")
                 ));
             }
-            // v1 notes are plain puts: compare their text, known by sha.
-            let tree: BTreeMap<String, String> = contents(&cl.vault.replica)
-                .into_iter()
-                .map(|(p, c)| {
-                    let t = if is_text_path(&p) {
-                        self.texts_by_sha.get(&c).cloned().unwrap_or(c)
-                    } else {
-                        c
-                    };
-                    (p, t)
-                })
-                .collect();
+            let tree = contents(&cl.vault.replica);
             let docs = |r: &Replica| r.texts.doc_ids().map(|d| (d.clone(), r.texts.text(d))).collect::<Vec<_>>();
             if docs(&cl.vault.replica) != docs(&self.clients[0].vault.replica) {
                 return Err(format!("c{i}'s text notes differ from c0's"));
@@ -894,7 +828,6 @@ impl Sim {
                 [
                     "unreadable record",
                     "replayed/duplicate",
-                    "unsigned record",
                     "record not signed",
                     "record sealed with a key",
                 ]
@@ -907,11 +840,11 @@ impl Sim {
                 .rev()
                 .take_while(|(at, _)| at == id)
                 .any(|(_, why)| whole_record(why));
-            // Secrecy (v2): an applied record is sealed with the newest key at its place in the log and
+            // Secrecy: an applied record is sealed with the newest key at its place in the log and
             // comes from someone who was a member there, so a removed member neither reads nor writes
             // anything new. (Checked here independently of the core's own record checks.)
             if *kind == KIND_RECORD && r.authors != before && !rejected {
-                if let Some(snap) = r.snapshot_at(*id).filter(|s| s.admins.is_some()) {
+                if let Some(snap) = r.snapshot_at(*id) {
                     let rec = tgsync_core::oplog::decode_record(&r.keys, body).unwrap();
                     let epoch = tgsync_core::crypto::blob_epoch(body).unwrap();
                     if epoch < snap.epoch {
@@ -962,8 +895,8 @@ impl Sim {
         // (this catches records that readers rejected, e.g. sealed with a replaced key, and never re-sent).
         for (c, msg_id, path, sha) in &self.promised {
             let Some(sha) = sha.as_ref().filter(|s| *s != DIR) else { continue };
-            if is_text_path(path) && !self.v1 {
-                continue; // checked below (notes merge in v2)
+            if is_text_path(path) {
+                continue; // checked below (notes merge)
             }
             let me = self.clients[*c].vault.replica.me.id();
             let member = r.snapshot_at(*msg_id).is_some_and(|s| s.members.iter().any(|m| m.id() == me));
@@ -1013,8 +946,8 @@ impl Sim {
 
 /// Run one seed. On failure the error holds the full action trace.
 pub fn run(seed: u64, steps: usize) -> Result<Stats, String> {
-    // 2 to 6 clients; every fifth seed is an old (v1) vault.
-    let mut sim = Sim::with_version(seed, 2 + (seed / 5 % 5) as usize, seed % 5 == 4);
+    // 2 to 6 clients.
+    let mut sim = Sim::new(seed, 2 + (seed / 5 % 5) as usize);
     for _ in 0..steps {
         sim.step();
     }
@@ -1157,22 +1090,6 @@ mod tests {
         assert!(
             tree.nodes.values().any(|n| n.blob.get("chunks").is_some_and(|c| c.is_array())),
             "no big file in the tree"
-        );
-    }
-
-    #[test]
-    fn v1_vaults_run_the_v1_way() {
-        let mut sim = super::Sim::with_version(4, 3, true);
-        for _ in 0..300 {
-            sim.step();
-        }
-        sim.settle_and_check().unwrap();
-        let r = &sim.clients[0].vault.replica;
-        assert!(r.admins.is_none(), "no admins in a v1 vault");
-        assert_eq!(r.texts.doc_ids().count(), 0, "no merged notes in a v1 vault");
-        assert!(
-            r.tree.nodes.values().any(|n| n.path.ends_with(".md") && n.doc.is_none()),
-            "notes are plain files"
         );
     }
 

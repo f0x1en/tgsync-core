@@ -24,14 +24,14 @@ pub struct Record {
     /// Entries stay JSON: replay validates each one and skips bad ones.
     pub entries: Vec<Value>,
     pub payload: Vec<u8>,
-    /// v2: the author's Ed25519 public key (b64); the signature was checked when decoding.
+    /// The author's Ed25519 public key (b64); the signature was checked when decoding.
     pub signer: Option<String>,
 }
 
 const SIG_DOMAIN: &[u8] = b"tgsync/rec/v2";
 const SIG_LEN: usize = 64;
 
-/// What a v2 record signs: domain, the epoch it is sealed with, header and payload.
+/// What a record signs: domain, the epoch it is sealed with, header and payload.
 fn signed_bytes(epoch: u32, header: &[u8], payload: &[u8]) -> Vec<u8> {
     [
         SIG_DOMAIN,
@@ -43,23 +43,17 @@ fn signed_bytes(epoch: u32, header: &[u8], payload: &[u8]) -> Vec<u8> {
     .concat()
 }
 
-/// `signing: Some(key)` writes a v2 record signed by `key` (PROTOCOL.md section 12); `None` a v1 record.
-pub fn encode_record(keys: &KeyRing, rec: &Record, nonce: &[u8; NONCE_LEN], signing: Option<&[u8; 32]>) -> Result<Vec<u8>> {
-    let mut h = json!({"v": 1, "author": rec.author, "seq": rec.seq, "ts": rec.ts, "entries": rec.entries});
-    if let Some(key) = signing {
-        h["v"] = Value::from(2);
-        h["signer"] = Value::from(signer_of(key));
-    }
+/// Seal a record signed by `signing` (PROTOCOL.md section 12); `rec.signer` is not read.
+pub fn encode_record(keys: &KeyRing, rec: &Record, nonce: &[u8; NONCE_LEN], signing: &[u8; 32]) -> Result<Vec<u8>> {
+    let h = json!({"v": 2, "author": rec.author, "seq": rec.seq, "ts": rec.ts, "entries": rec.entries, "signer": signer_of(signing)});
     let header = serde_json::to_vec(&h).unwrap();
     let mut plain = [&(header.len() as u32).to_be_bytes()[..], &header, &rec.payload].concat();
-    if let Some(key) = signing {
-        let msg = signed_bytes(keys.current_epoch()?, &header, &rec.payload);
-        plain.extend_from_slice(&SigningKey::from_bytes(key).sign(&msg).to_bytes());
-    }
+    let msg = signed_bytes(keys.current_epoch()?, &header, &rec.payload);
+    plain.extend_from_slice(&SigningKey::from_bytes(signing).sign(&msg).to_bytes());
     keys.seal(b"record", b"", &plain, nonce, None)
 }
 
-/// Open a record. A v2 record's signature must verify against its `signer` (who that signer
+/// Open a record. Its signature must verify against its `signer` (who that signer
 /// belongs to is checked by the replica, against the members at the record's position).
 pub fn decode_record(keys: &KeyRing, blob: &[u8]) -> Result<Record> {
     let plain = keys.open(b"record", b"", blob)?;
@@ -73,30 +67,27 @@ pub fn decode_record(keys: &KeyRing, blob: &[u8]) -> Result<Record> {
     }
     let header = &plain[4..4 + hl];
     let h: Value = serde_json::from_slice(header).map_err(|e| bad(&e.to_string()))?;
-    let (mut payload, mut signer) = (&plain[4 + hl..], None);
-    match h.get("v").and_then(Value::as_i64) {
-        Some(1) => {}
-        Some(2) => {
-            if payload.len() < SIG_LEN {
-                return Err(bad("signature missing"));
-            }
-            let (body, sig) = payload.split_at(payload.len() - SIG_LEN);
-            let s = h.get("signer").and_then(Value::as_str).ok_or_else(|| bad("signer"))?;
-            let pk: [u8; 32] = B64.decode(s).ok().and_then(|b| b.try_into().ok()).ok_or_else(|| bad("signer"))?;
-            let msg = signed_bytes(blob_epoch(blob)?, header, body);
-            VerifyingKey::from_bytes(&pk)
-                .and_then(|k| k.verify(&msg, &Signature::from_bytes(sig.try_into().unwrap())))
-                .map_err(|_| Error::Crypto("record signature is invalid".into()))?;
-            payload = body;
-            signer = Some(s.to_owned());
-        }
-        _ => {
-            return Err(Error::Crypto(format!(
-                "unsupported record version {}",
-                h.get("v").unwrap_or(&Value::Null)
-            )))
-        }
+    let signed = &plain[4 + hl..];
+    if h.get("v").and_then(Value::as_i64) != Some(2) {
+        return Err(Error::Crypto(format!(
+            "unsupported record version {}",
+            h.get("v").unwrap_or(&Value::Null)
+        )));
     }
+    if signed.len() < SIG_LEN {
+        return Err(bad("signature missing"));
+    }
+    let (payload, sig) = signed.split_at(signed.len() - SIG_LEN);
+    let signer = h.get("signer").and_then(Value::as_str).ok_or_else(|| bad("signer"))?;
+    let pk: [u8; 32] = B64
+        .decode(signer)
+        .ok()
+        .and_then(|b| b.try_into().ok())
+        .ok_or_else(|| bad("signer"))?;
+    let msg = signed_bytes(blob_epoch(blob)?, header, payload);
+    VerifyingKey::from_bytes(&pk)
+        .and_then(|k| k.verify(&msg, &Signature::from_bytes(sig.try_into().unwrap())))
+        .map_err(|_| Error::Crypto("record signature is invalid".into()))?;
     let seq = h.get("seq").and_then(|v| v.as_u64().or_else(|| v.as_f64().map(|f| f as u64)));
     Ok(Record {
         author: h.get("author").and_then(Value::as_str).ok_or_else(|| bad("author"))?.to_owned(),
@@ -104,7 +95,7 @@ pub fn decode_record(keys: &KeyRing, blob: &[u8]) -> Result<Record> {
         ts: h.get("ts").and_then(Value::as_f64).ok_or_else(|| bad("ts"))?,
         entries: h.get("entries").and_then(Value::as_array).ok_or_else(|| bad("entries"))?.clone(),
         payload: payload.to_vec(),
-        signer,
+        signer: Some(signer.to_owned()),
     })
 }
 

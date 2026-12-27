@@ -72,7 +72,7 @@ fn main() {
         group.push((
             id,
             'r',
-            encode_record(&writer.keys, &rec, &[seq as u8; 12], a.signing.as_ref()).unwrap(),
+            encode_record(&writer.keys, &rec, &[seq as u8; 12], a.signing.as_ref().unwrap()).unwrap(),
         ));
     }
     let t = Instant::now();
@@ -133,7 +133,7 @@ fn main() {
             signer: None,
         };
         let id = group.len() as i64 + 1;
-        let body = encode_record(&w.keys, &rec, &[1; 12], a.signing.as_ref()).unwrap();
+        let body = encode_record(&w.keys, &rec, &[1; 12], a.signing.as_ref().unwrap()).unwrap();
         let t = Instant::now();
         w.feed(id, 'r', &body, &mut Report::default());
         apply_s += t.elapsed().as_secs_f64();

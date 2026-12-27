@@ -115,9 +115,6 @@ pub fn plan_push(
         push.resent += 1;
     }
     let me = replica.me.id();
-    // A vault without admins is a protocol v1 vault (older clients may share it): notes go as plain
-    // `put`s there, since v1 readers know no `text` entries.
-    let v2 = replica.admins.is_some();
     let paths: BTreeSet<&String> = disk.keys().chain(synced.keys()).collect();
     // A name whose case changed (`readme.md` -> `Readme.md`): the old name goes first, else replay sees two
     // files whose names clash and makes a conflict copy.
@@ -161,11 +158,6 @@ pub fn plan_push(
             None => json!({"op": "delete", "path": p, "base": base}),
             Some(f) => match &f.content {
                 Content::Dir => json!({"op": "mkdir", "path": p}),
-                Content::Text(text) if !v2 => {
-                    let inline = push.inline(text.as_bytes());
-                    json!({"op": "put", "path": p, "sha": f.sha, "size": f.size, "mtime": f.mtime, "base": base,
-                           "blob": {"file_id": file_id(&f.sha), "chunks": null, "inline": inline}})
-                }
                 Content::Text(text) => {
                     // The fresh id makes the peer unique even when two devices share one key (and so a seq).
                     let fresh = new_doc();
@@ -218,7 +210,7 @@ fn plan_moves(
     push: &mut Push,
 ) -> Result<(BTreeSet<String>, bool)> {
     let (mut moved, mut texts, mut full) = (BTreeSet::new(), vec![], false);
-    if replica.admins.is_none() || disk.values().all(|f| f.from.is_none()) {
+    if disk.values().all(|f| f.from.is_none()) {
         return Ok((moved, full));
     }
     let gone: Vec<(String, &String)> = synced

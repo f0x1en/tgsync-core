@@ -2,21 +2,14 @@
 //! Replica behaviour, ported from tests/test_sync.py and tests/test_members.py (log level, no files).
 
 use age::secrecy::ExposeSecret;
+use base64::{engine::general_purpose::STANDARD, Engine};
+use ed25519_dalek::{Signer, SigningKey};
 use serde_json::{json, Value};
 use tgsync_core::crypto::KeyRing;
 use tgsync_core::descriptor::{self, Identity, Member};
 use tgsync_core::oplog::{encode_record, Record};
 use tgsync_core::replica::{Replica, Report};
 use tgsync_core::tree::Applied;
-
-fn person() -> Identity {
-    let id = age::x25519::Identity::generate();
-    Identity::new(id.to_string().expose_secret(), &id.to_public().to_string())
-}
-
-fn member(p: &Identity, name: &str) -> Member {
-    Member::new(&p.recipient, name)
-}
 
 /// The group: an ordered list of (id, kind, body).
 #[derive(Default)]
@@ -37,17 +30,6 @@ impl Group {
         [self.n; 12]
     }
 
-    fn descriptor(&mut self, ring: &KeyRing, members: &[Member], proof_epoch: Option<u32>) {
-        let mut n = self.n;
-        let data = descriptor::build(ring, "a1b2c3d4e5f60718", members, proof_epoch, 1, None, &mut || {
-            n = n.wrapping_add(1);
-            [n; 12]
-        })
-        .unwrap();
-        self.n = n;
-        self.post('d', data);
-    }
-
     fn descriptor_v2(&mut self, ring: &KeyRing, members: &[Member], proof_epoch: Option<u32>, admins: &[String], key: &[u8; 32]) {
         let mut n = self.n;
         let signing = descriptor::Signing {
@@ -56,7 +38,7 @@ impl Group {
             viewers: &[],
             key,
         };
-        let data = descriptor::build(ring, "a1b2c3d4e5f60718", members, proof_epoch, 1, Some(signing), &mut || {
+        let data = descriptor::build(ring, "a1b2c3d4e5f60718", members, proof_epoch, 1, signing, &mut || {
             n = n.wrapping_add(1);
             [n; 12]
         })
@@ -79,7 +61,7 @@ impl Group {
             signer: None,
         };
         let nonce = self.nonce();
-        let body = encode_record(ring, &rec, &nonce, author.signing.as_ref()).unwrap();
+        let body = encode_record(ring, &rec, &nonce, author.signing.as_ref().unwrap()).unwrap();
         self.post('r', body)
     }
 
@@ -110,19 +92,6 @@ fn ring1() -> KeyRing {
     let mut r = KeyRing::new();
     r.add(1, &[1u8; 32]).unwrap();
     r
-}
-
-/// alice + bob in one vault, both replicas pulled.
-fn pair() -> (Group, KeyRing, Identity, Identity, Replica, Replica) {
-    let (a, b) = (person(), person());
-    let mut g = Group::default();
-    let ring = ring1();
-    g.descriptor(&ring, &[member(&a, "alice")], None);
-    g.descriptor(&ring, &[member(&a, "alice"), member(&b, "bob")], None);
-    let (mut ra, mut rb) = (Replica::new(a.clone(), None), Replica::new(b.clone(), None));
-    g.pull(&mut ra);
-    g.pull(&mut rb);
-    (g, ring, a, b, ra, rb)
 }
 
 #[test]
@@ -194,7 +163,7 @@ fn unsafe_paths_from_peer_are_ignored() {
 fn removed_member_cannot_read_new_data_but_others_can() {
     let (mut g, mut ring, a, _, mut ra, mut rb) = pair();
     ring.add(2, &[2u8; 32]).unwrap();
-    g.descriptor(&ring, &[member(&a, "alice")], Some(1));
+    g.descriptor_v2(&ring, &[smember(&a, "alice")], Some(1), &[a.signer().unwrap()], &[1; 32]);
     g.record(&ring, &a, 1, 1.0, vec![put("secret.md", "s1", None)]);
     g.pull(&mut ra);
     g.pull(&mut rb);
@@ -207,10 +176,11 @@ fn removed_member_cannot_read_new_data_but_others_can() {
 #[test]
 fn forged_descriptor_from_outsider_rejected() {
     let (mut g, _, a, _, mut ra, _) = pair();
-    let mallory = person();
+    let mallory = admin_person(9);
     let mut fake = KeyRing::new();
     fake.add(1, &[9u8; 32]).unwrap();
-    g.descriptor(&fake, &[member(&a, "alice"), member(&mallory, "mallory")], None);
+    let people = [smember(&a, "alice"), smember(&mallory, "mallory")];
+    g.descriptor_v2(&fake, &people, None, &[mallory.signer().unwrap()], &[9; 32]);
     let rep = g.pull(&mut ra);
     assert!(rep.problems[0].1.starts_with("rejected descriptor"));
     assert_eq!(ra.members.len(), 2);
@@ -219,17 +189,17 @@ fn forged_descriptor_from_outsider_rejected() {
 
 #[test]
 fn late_joiner_receives_history_and_non_member_gets_nothing() {
-    let a = person();
-    let c = person();
+    let (a, c) = (admin_person(1), admin_person(3));
+    let admins = [a.signer().unwrap()];
     let mut g = Group::default();
     let ring = ring1();
-    g.descriptor(&ring, &[member(&a, "alice")], None);
+    g.descriptor_v2(&ring, &[smember(&a, "alice")], None, &admins, &[1; 32]);
     g.record(&ring, &a, 1, 1.0, vec![put("old.md", "s1", None)]);
     let mut rc = Replica::new(c.clone(), None);
     g.pull(&mut rc);
     assert!(!rc.has_keys() && rc.tree.nodes.is_empty());
     assert_eq!(rc.cursor, 1, "records we cannot read yet stay ahead of the cursor");
-    g.descriptor(&ring, &[member(&a, "alice"), member(&c, "carol")], None);
+    g.descriptor_v2(&ring, &[smember(&a, "alice"), smember(&c, "carol")], None, &admins, &[1; 32]);
     g.pull(&mut rc);
     assert_eq!(rc.tree.get("old.md").unwrap().sha, "s1");
     assert_eq!(rc.cursor, 3);
@@ -238,7 +208,8 @@ fn late_joiner_receives_history_and_non_member_gets_nothing() {
 // ------------------------------------------------------------------ admins (PROTOCOL.md section 11)
 
 fn admin_person(k: u8) -> Identity {
-    let mut p = person();
+    let id = age::x25519::Identity::generate();
+    let mut p = Identity::new(id.to_string().expose_secret(), &id.to_public().to_string());
     p.signing = Some([k; 32]);
     p
 }
@@ -246,12 +217,12 @@ fn admin_person(k: u8) -> Identity {
 fn smember(p: &Identity, name: &str) -> Member {
     Member {
         signer: p.signer(),
-        ..member(p, name)
+        ..Member::new(&p.recipient, name)
     }
 }
 
-/// alice (admin) + bob in a v2 vault.
-fn admin_pair() -> (Group, KeyRing, Identity, Identity, Replica, Replica) {
+/// alice (admin) + bob in one vault, both replicas pulled.
+fn pair() -> (Group, KeyRing, Identity, Identity, Replica, Replica) {
     let (a, b) = (admin_person(1), admin_person(2));
     let mut g = Group::default();
     let ring = ring1();
@@ -266,7 +237,7 @@ fn admin_pair() -> (Group, KeyRing, Identity, Identity, Replica, Replica) {
 
 #[test]
 fn admin_vault_accepts_its_admin() {
-    let (_, _, a, b, ra, rb) = admin_pair();
+    let (_, _, a, b, ra, rb) = pair();
     assert_eq!(ra.admins, Some(vec![a.signer().unwrap()]));
     assert_eq!(rb.members.len(), 2);
     assert_eq!(rb.members[1].signer, b.signer());
@@ -274,7 +245,7 @@ fn admin_vault_accepts_its_admin() {
 
 #[test]
 fn non_admin_member_cannot_change_members() {
-    let (mut g, ring, a, b, mut ra, _) = admin_pair();
+    let (mut g, ring, a, b, mut ra, _) = pair();
     let carol = admin_person(3);
     // bob holds the vault key (valid proof) but is not an admin.
     g.descriptor_v2(
@@ -292,7 +263,7 @@ fn non_admin_member_cannot_change_members() {
 #[test]
 fn only_the_owner_unmakes_admins() {
     // Descriptors without an owner list (as older clients wrote): the vault's creator, alice, is the owner.
-    let (mut g, ring, a, b, mut ra, _) = admin_pair();
+    let (mut g, ring, a, b, mut ra, _) = pair();
     let both = vec![a.signer().unwrap(), b.signer().unwrap()];
     let members = [smember(&a, "alice"), smember(&b, "bob")];
     g.descriptor_v2(&ring, &members, None, &both, &[1; 32]); // alice gives admin to bob
@@ -309,15 +280,18 @@ fn only_the_owner_unmakes_admins() {
 }
 
 #[test]
-fn v1_descriptor_rejected_after_v2() {
-    let (mut g, ring, a, b, mut ra, _) = admin_pair();
-    g.descriptor(&ring, &[member(&a, "alice"), member(&b, "bob"), member(&person(), "x")], None);
-    assert!(g.pull(&mut ra).problems[0].1.contains("v1 descriptor in a vault that has admins"));
+fn v1_descriptor_rejected() {
+    let (mut g, _, _, _, mut ra, _) = pair();
+    let mut d: Value = serde_json::from_slice(&g.msgs[0].2).unwrap();
+    d["v"] = json!(1);
+    g.post('d', serde_json::to_vec(&d).unwrap());
+    assert!(g.pull(&mut ra).problems[0].1.contains("no longer supported"));
+    assert_eq!(ra.members.len(), 2);
 }
 
 #[test]
 fn tampered_signature_rejected() {
-    let (mut g, ring, a, b, mut ra, _) = admin_pair();
+    let (mut g, ring, a, b, mut ra, _) = pair();
     g.descriptor_v2(
         &ring,
         &[smember(&a, "alice"), smember(&b, "bob")],
@@ -335,7 +309,7 @@ fn tampered_signature_rejected() {
 
 #[test]
 fn admin_must_be_a_member() {
-    let (mut g, ring, a, b, mut ra, _) = admin_pair();
+    let (mut g, ring, a, b, mut ra, _) = pair();
     let outsider = admin_person(9);
     g.descriptor_v2(
         &ring,
@@ -349,26 +323,20 @@ fn admin_must_be_a_member() {
 
 #[test]
 fn forged_removal_does_not_remove_us() {
-    // v1 and v2 alike: an outsider posts a descriptor without bob, proven with a key bob does not know.
-    for v2 in [false, true] {
-        let (mut g, _, a, _, _, mut rb) = if v2 { admin_pair() } else { pair() };
-        let mut fake = KeyRing::new();
-        fake.add(1, &[9u8; 32]).unwrap();
-        fake.add(2, &[8u8; 32]).unwrap();
-        if v2 {
-            g.descriptor_v2(&fake, &[smember(&a, "alice")], Some(1), &[a.signer().unwrap()], &[1; 32]);
-        } else {
-            g.descriptor(&fake, &[member(&a, "alice")], Some(1));
-        }
-        let rep = g.pull(&mut rb);
-        assert!(!rb.removed, "v2={v2}: a forged removal must not remove us");
-        assert!(rep.problems[0].1.starts_with("rejected descriptor"), "v2={v2}: {:?}", rep.problems);
-    }
+    // An outsider posts a descriptor without bob, proven with a key bob does not know.
+    let (mut g, _, a, _, _, mut rb) = pair();
+    let mut fake = KeyRing::new();
+    fake.add(1, &[9u8; 32]).unwrap();
+    fake.add(2, &[8u8; 32]).unwrap();
+    g.descriptor_v2(&fake, &[smember(&a, "alice")], Some(1), &[a.signer().unwrap()], &[1; 32]);
+    let rep = g.pull(&mut rb);
+    assert!(!rb.removed, "a forged removal must not remove us");
+    assert!(rep.problems[0].1.starts_with("rejected descriptor"), "{:?}", rep.problems);
 }
 
 #[test]
 fn real_removal_in_admin_vault() {
-    let (mut g, mut ring, a, _, mut ra, mut rb) = admin_pair();
+    let (mut g, mut ring, a, _, mut ra, mut rb) = pair();
     ring.add(2, &[2u8; 32]).unwrap();
     g.descriptor_v2(&ring, &[smember(&a, "alice")], Some(1), &[a.signer().unwrap()], &[1; 32]);
     assert!(g.pull(&mut ra).problems.is_empty());
@@ -381,7 +349,7 @@ fn real_removal_in_admin_vault() {
 
 #[test]
 fn removed_member_cannot_write() {
-    let (mut g, mut ring, a, b, mut ra, _) = admin_pair();
+    let (mut g, mut ring, a, b, mut ra, _) = pair();
     let old = ring.clone();
     ring.add(2, &[2u8; 32]).unwrap();
     g.descriptor_v2(&ring, &[smember(&a, "alice")], Some(1), &[a.signer().unwrap()], &[1; 32]);
@@ -393,7 +361,7 @@ fn removed_member_cannot_write() {
 
 #[test]
 fn stale_key_record_rejected_and_handed_back_to_its_writer() {
-    let (mut g, mut ring, a, b, _, mut rb) = admin_pair();
+    let (mut g, mut ring, a, b, _, mut rb) = pair();
     let carol = admin_person(3);
     let three = [smember(&a, "alice"), smember(&b, "bob"), smember(&carol, "carol")];
     g.descriptor_v2(&ring, &three, None, &[a.signer().unwrap()], &[1; 32]);
@@ -414,17 +382,19 @@ fn stale_key_record_rejected_and_handed_back_to_its_writer() {
 }
 
 #[test]
-fn unsigned_record_rejected_in_admin_vault() {
-    let (mut g, ring, _, b, mut ra, _) = admin_pair();
-    let mut unsigned = b.clone();
-    unsigned.signing = None;
-    g.record(&ring, &unsigned, 1, 1.0, vec![put("n.md", "s1", None)]);
-    assert_eq!(g.pull(&mut ra).problems[0].1, "unsigned record in a vault that has admins");
+fn unsigned_record_rejected() {
+    let (mut g, ring, _, b, mut ra, _) = pair();
+    let header = json!({"v": 1, "author": b.id(), "seq": 1, "ts": 1.0, "entries": [put("n.md", "s1", None)]}).to_string();
+    let plain = [&(header.len() as u32).to_be_bytes()[..], header.as_bytes()].concat();
+    let nonce = g.nonce();
+    g.post('r', ring.seal(b"record", b"", &plain, &nonce, None).unwrap());
+    assert!(g.pull(&mut ra).problems[0].1.contains("unsupported record version 1"));
+    assert!(ra.tree.get("n.md").is_none());
 }
 
 #[test]
 fn record_signed_by_someone_else_rejected() {
-    let (mut g, ring, a, b, mut ra, _) = admin_pair();
+    let (mut g, ring, a, b, mut ra, _) = pair();
     let mut forger = b.clone();
     forger.signing = a.signing; // alice's key, bob's name
     g.record(&ring, &forger, 1, 1.0, vec![put("n.md", "s1", None)]);
@@ -433,7 +403,7 @@ fn record_signed_by_someone_else_rejected() {
 
 #[test]
 fn late_joiner_agrees_with_old_member_on_rejected_records() {
-    let (mut g, mut ring, a, b, mut ra, _) = admin_pair();
+    let (mut g, mut ring, a, b, mut ra, _) = pair();
     let old = ring.clone();
     ring.add(2, &[2u8; 32]).unwrap();
     g.descriptor_v2(&ring, &[smember(&a, "alice")], Some(1), &[a.signer().unwrap()], &[1; 32]); // bob removed
@@ -555,7 +525,7 @@ fn note_edit_takes_over_a_plain_file_it_was_based_on() {
 
 #[test]
 fn a_replayed_old_key_record_is_not_sent_again() {
-    let (mut g, mut ring, a, b, _, mut rb) = admin_pair();
+    let (mut g, mut ring, a, b, _, mut rb) = pair();
     let carol = admin_person(3);
     let three = [smember(&a, "alice"), smember(&b, "bob"), smember(&carol, "carol")];
     g.descriptor_v2(&ring, &three, None, &[a.signer().unwrap()], &[1; 32]);
@@ -583,10 +553,13 @@ fn a_bad_note_update_leaves_no_empty_doc() {
 #[test]
 fn a_huge_proof_epoch_is_rejected_not_a_crash() {
     let (mut g, ring, a, _, mut ra, _) = pair();
-    g.descriptor(&ring, &[member(&a, "alice")], None);
+    g.descriptor_v2(&ring, &[smember(&a, "alice")], None, &[a.signer().unwrap()], &[1; 32]);
     let last = g.msgs.len() - 1;
     let mut d: Value = serde_json::from_slice(&g.msgs[last].2).unwrap();
     d["proof_epoch"] = json!(u64::MAX);
+    d.as_object_mut().unwrap().remove("sig");
+    let msg = [b"tgsync/desc/v2".as_slice(), descriptor::canon(&d).as_bytes()].concat();
+    d["sig"] = json!(STANDARD.encode(SigningKey::from_bytes(&[1; 32]).sign(&msg).to_bytes()));
     g.msgs[last].2 = serde_json::to_vec(&d).unwrap();
     assert!(g.pull(&mut ra).problems[0].1.contains("bad proof epoch"));
 }

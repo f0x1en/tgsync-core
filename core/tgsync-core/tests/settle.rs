@@ -75,7 +75,7 @@ impl Group {
             viewers,
             key: by.signing.as_ref().unwrap(),
         };
-        let d = descriptor::build(keys, ID, members, proof, 1, Some(signing), &mut || self.nonce()).unwrap();
+        let d = descriptor::build(keys, ID, members, proof, 1, signing, &mut || self.nonce()).unwrap();
         self.post('d', d);
     }
 

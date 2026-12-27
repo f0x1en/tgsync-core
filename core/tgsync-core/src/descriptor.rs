@@ -17,7 +17,7 @@ use crate::{Error, Result};
 pub struct Member {
     pub recipient: String,
     pub name: String,
-    /// Ed25519 public key (b64), v2 vaults only.
+    /// Ed25519 public key (b64).
     pub signer: Option<String>,
 }
 
@@ -40,16 +40,16 @@ pub struct Descriptor {
     pub vault_id: String,
     pub epoch: u32,
     pub members: Vec<Member>,
-    /// v2: signer keys allowed to post the next descriptor. `None` for v1.
-    pub admins: Option<Vec<String>>,
-    /// v2: the admins who may also change admins and owners (PROTOCOL.md section 11). `None` for v1.
-    pub owners: Option<Vec<String>>,
+    /// Signer keys allowed to post the next descriptor.
+    pub admins: Vec<String>,
+    /// The admins who may also change admins and owners (PROTOCOL.md section 11).
+    pub owners: Vec<String>,
     /// v3: members who may read but not write (never admins). `None` before v3.
     pub viewers: Option<Vec<String>>,
     pub raw: Value,
 }
 
-/// Our identity: age secret + public recipient, and (v2) an Ed25519 signing key.
+/// Our identity: age secret + public recipient, and an Ed25519 signing key.
 #[derive(Debug, Clone)]
 pub struct Identity {
     pub secret: String,
@@ -134,7 +134,7 @@ fn keycheck(key: &[u8], vault_id: &str, epoch: u32) -> String {
     hex::encode(mac(key, &[b"descriptor", vault_id.as_bytes(), epoch.to_string().as_bytes()]))
 }
 
-/// v2 signing: the admin and owner lists and the key that signs this descriptor. `owners: None`
+/// Signing: the admin and owner lists and the key that signs this descriptor. `owners: None`
 /// writes no owner list (as older clients did): the previous one then carries over.
 pub struct Signing<'a> {
     pub admins: &'a [String],
@@ -153,8 +153,8 @@ pub struct Roles<'a> {
     pub viewers: Option<&'a [String]>,
 }
 
-/// What [`check_v2`] found: the new admins and owners, and whether a plain admin (not an owner) signed.
-struct V2 {
+/// What [`check_roles`] found: the new admins and owners, and whether a plain admin (not an owner) signed.
+struct Checked {
     admins: Vec<String>,
     owners: Vec<String>,
     viewers: Option<Vec<String>>,
@@ -177,7 +177,7 @@ fn same_set(a: &[String], b: &[String]) -> bool {
 }
 
 /// Build a descriptor for `members` carrying every epoch key in `ring`.
-/// `signing: None` makes a v1 descriptor; `Some` a v2 one (PROTOCOL.md section 11).
+/// `signing`: the roles, and the admin key that signs it (PROTOCOL.md section 11).
 /// `created` is unix seconds; `nonce` gives fresh random bytes (two nonces are drawn).
 pub fn build(
     ring: &KeyRing,
@@ -185,7 +185,7 @@ pub fn build(
     members: &[Member],
     proof_epoch: Option<u32>,
     created: i64,
-    signing: Option<Signing>,
+    signing: Signing,
     nonce: &mut dyn FnMut() -> [u8; NONCE_LEN],
 ) -> Result<Vec<u8>> {
     let epoch = ring.current_epoch()?;
@@ -216,8 +216,9 @@ pub fn build(
         &nonce(),
         Some(epoch),
     )?;
+    let sorted_set = |l: &[String]| l.iter().cloned().collect::<BTreeSet<_>>();
     let mut body = json!({
-        "v": 1,
+        "v": 3,
         "vault_id": vault_id,
         "epoch": epoch,
         "created": created,
@@ -225,32 +226,18 @@ pub fn build(
         "members": wrapped,
         "roster": B64.encode(roster_blob),
         "keycheck": keycheck(ring.key(epoch)?, vault_id, epoch),
+        "admins": sorted_set(signing.admins),
+        "viewers": sorted_set(signing.viewers),
+        "signer": signer_of(signing.key),
     });
-    if let Some(sg) = &signing {
-        let mut admins = sg.admins.to_vec();
-        admins.sort();
-        admins.dedup();
-        let mut viewers = sg.viewers.to_vec();
-        viewers.sort();
-        viewers.dedup();
-        body["v"] = Value::from(3);
-        body["admins"] = Value::from(admins);
-        body["viewers"] = Value::from(viewers);
-        if let Some(owners) = sg.owners {
-            let mut owners = owners.to_vec();
-            owners.sort();
-            owners.dedup();
-            body["owners"] = Value::from(owners);
-        }
-        body["signer"] = Value::from(signer_of(sg.key));
+    if let Some(owners) = signing.owners {
+        body["owners"] = json!(sorted_set(owners));
     }
     let ctx = format!("{vault_id}:{epoch}");
     let proof = ring.seal(b"descproof", ctx.as_bytes(), &sha(&body), &nonce(), Some(proof_epoch))?;
     body["proof"] = Value::from(B64.encode(proof));
-    if let Some(sg) = &signing {
-        let msg = [SIG_DOMAIN, canon(&body).as_bytes()].concat();
-        body["sig"] = Value::from(B64.encode(SigningKey::from_bytes(sg.key).sign(&msg).to_bytes()));
-    }
+    let msg = [SIG_DOMAIN, canon(&body).as_bytes()].concat();
+    body["sig"] = Value::from(B64.encode(SigningKey::from_bytes(signing.key).sign(&msg).to_bytes()));
     Ok(canon(&body).into_bytes())
 }
 
@@ -264,14 +251,27 @@ pub fn parse(data: &[u8]) -> Result<Value> {
     let d: Value = serde_json::from_slice(data).map_err(|e| err(format!("malformed descriptor: {e}")))?;
     let v = d.get("v").and_then(Value::as_i64);
     match v {
-        Some(1..=3) => {}
+        Some(2..=3) => {}
+        Some(1) => {
+            return Err(err(
+                "this vault was made by the first tgsync, which is no longer supported: start a new vault",
+            ))
+        }
         Some(v) if v > 3 => return Err(err(format!("{NEWER} (descriptor version {v})"))),
         _ => return Err(err("malformed descriptor: bad version")),
     }
-    let mut need = vec!["vault_id", "epoch", "members", "roster", "proof", "proof_epoch", "keycheck"];
-    if v >= Some(2) {
-        need.extend(["admins", "signer", "sig"]);
-    }
+    let mut need = vec![
+        "vault_id",
+        "epoch",
+        "members",
+        "roster",
+        "proof",
+        "proof_epoch",
+        "keycheck",
+        "admins",
+        "signer",
+        "sig",
+    ];
     if v == Some(3) {
         need.push("viewers");
     }
@@ -283,7 +283,7 @@ pub fn parse(data: &[u8]) -> Result<Value> {
     Ok(d)
 }
 
-/// Is `data`, a descriptor of a version we do not know, really from this vault: its id, and signed (as in v2)
+/// Is `data`, a descriptor of a version we do not know, really from this vault: its id, and signed
 /// by one of `admins`? Else anyone in the group could stop everyone's sync by posting a high version number.
 pub fn newer_is_real(data: &[u8], vault_id: Option<&str>, admins: &[String]) -> bool {
     let Ok(d) = serde_json::from_slice::<Value>(data) else {
@@ -301,7 +301,7 @@ fn b64d(v: &Value) -> Result<Vec<u8>> {
     v.as_str().and_then(|s| B64.decode(s).ok()).ok_or_else(|| err("bad base64"))
 }
 
-/// The v2 signature: by `signer`, over every other field.
+/// The signature: by `signer`, over every other field.
 fn check_sig(d: &Value) -> Result<()> {
     let pk: [u8; 32] = d["signer"]
         .as_str()
@@ -333,13 +333,13 @@ fn check_ids(d: &Value, members: &[Member]) -> Result<()> {
     Ok(())
 }
 
-/// v2: the signature must verify, and the signer must be an admin: of the vault's last accepted
-/// v2 descriptor (`prev`), or of its own list when there is none yet (trust on first use). Then the
+/// The signature must verify, and the signer must be an admin: of the vault's last accepted
+/// descriptor (`prev`), or of its own list when there is none yet (trust on first use). Then the
 /// role rules (PROTOCOL.md section 11): an owner may change anything; a plain admin may add people,
 /// remove plain members (or themselves) and drop their own admin, nothing else. With no owner list
-/// the previous owners carry over; the vault's first v2 descriptor makes its signer the owner.
+/// the previous owners carry over; the vault's first descriptor makes its signer the owner.
 /// `enforce: false` (stored, already checked) only works out the roles.
-fn check_v2(d: &Value, prev: Option<Roles>, enforce: bool) -> Result<V2> {
+fn check_roles(d: &Value, prev: Option<Roles>, enforce: bool) -> Result<Checked> {
     let admins = key_list(&d["admins"], "admins")?;
     if admins.is_empty() {
         return Err(err("descriptor has no admins"));
@@ -389,7 +389,7 @@ fn check_v2(d: &Value, prev: Option<Roles>, enforce: bool) -> Result<V2> {
             return Err(err("a viewer cannot be an admin"));
         }
     }
-    Ok(V2 {
+    Ok(Checked {
         admins,
         owners,
         viewers,
@@ -399,8 +399,8 @@ fn check_v2(d: &Value, prev: Option<Roles>, enforce: bool) -> Result<V2> {
 
 /// A plain admin may not change the signing key of someone who stays (that would hand their name to
 /// another key). Checked once the roster is readable.
-fn check_kept_signers(v2: &Option<V2>, prev: Option<Roles>, members: &[Member], enforce: bool) -> Result<()> {
-    if let (true, Some(V2 { plain_admin: true, .. }), Some(p)) = (enforce, v2, prev) {
+fn check_kept_signers(roles: &Checked, prev: Option<Roles>, members: &[Member], enforce: bool) -> Result<()> {
+    if let (true, true, Some(p)) = (enforce, roles.plain_admin, prev) {
         for m in members {
             if p.members.iter().any(|o| o.recipient == m.recipient && o.signer != m.signer) {
                 return Err(err("only an owner can change a member's signing key"));
@@ -413,7 +413,7 @@ fn check_kept_signers(v2: &Option<V2>, prev: Option<Roles>, members: &[Member], 
 /// Validate a descriptor and merge its keys into `ring`.
 /// `Ok(None)`: valid but excludes us (we were removed, or not added yet). `Err`: forged or inconsistent.
 /// `trusted`: it was already validated when stored locally.
-/// `prev`: roles of the vault's last accepted v2 descriptor, if any.
+/// `prev`: roles of the vault's last accepted descriptor, if any.
 pub fn accept(
     data: &[u8],
     me: &Identity,
@@ -423,7 +423,6 @@ pub fn accept(
     prev: Option<Roles>,
 ) -> Result<Option<Descriptor>> {
     let d = parse(data)?;
-    let v2 = d["v"].as_i64() >= Some(2);
     let vault_id = d["vault_id"]
         .as_str()
         .ok_or_else(|| err("malformed descriptor: vault_id"))?
@@ -438,10 +437,7 @@ pub fn accept(
     if !ring.is_empty() && epoch < ring.current_epoch()? {
         return Err(err("descriptor epoch is older than ours (replay?)"));
     }
-    if prev.is_some() && !v2 {
-        return Err(err("v1 descriptor in a vault that has admins"));
-    }
-    let roles = if v2 { Some(check_v2(&d, prev, !trusted)?) } else { None };
+    let roles = check_roles(&d, prev, !trusted)?;
     let proof_epoch = d["proof_epoch"].as_u64().ok_or_else(|| err("bad proof epoch"))?;
     if proof_epoch != u64::from(epoch) && proof_epoch.checked_add(1) != Some(u64::from(epoch)) {
         return Err(err("bad proof epoch"));
@@ -519,28 +515,25 @@ pub fn accept(
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    if let Some(r) = &roles {
-        let member = |k: &String| members.iter().any(|m| m.signer.as_ref() == Some(k));
-        if !r.admins.iter().all(member) {
-            return Err(err("an admin is not a member"));
-        }
-        if !r.viewers.iter().flatten().all(member) {
-            return Err(err("a viewer is not a member"));
-        }
+    let member = |k: &String| members.iter().any(|m| m.signer.as_ref() == Some(k));
+    if !roles.admins.iter().all(member) {
+        return Err(err("an admin is not a member"));
     }
-    if !trusted && v2 {
+    if !roles.viewers.iter().flatten().all(member) {
+        return Err(err("a viewer is not a member"));
+    }
+    if !trusted {
         check_ids(&d, &members)?;
     }
     check_kept_signers(&roles, prev, &members, !trusted)?;
     *ring = candidate;
-    let (admins, owners, viewers) = roles.map_or((None, None, None), |r| (Some(r.admins), Some(r.owners), r.viewers));
     Ok(Some(Descriptor {
         vault_id,
         epoch,
         members,
-        admins,
-        owners,
-        viewers,
+        admins: roles.admins,
+        owners: roles.owners,
+        viewers: roles.viewers,
         raw: d,
     }))
 }
@@ -550,20 +543,20 @@ pub fn accept(
 pub struct Snapshot {
     pub epoch: u32,
     pub members: Vec<Member>,
-    pub admins: Option<Vec<String>>,
-    pub owners: Option<Vec<String>>,
+    pub admins: Vec<String>,
+    pub owners: Vec<String>,
     pub viewers: Option<Vec<String>>,
 }
 
 impl Snapshot {
-    /// Its roles, for checking the next descriptor (`None` in a v1 vault).
-    pub fn roles(&self) -> Option<Roles<'_>> {
-        Some(Roles {
+    /// Its roles, for checking the next descriptor.
+    pub fn roles(&self) -> Roles<'_> {
+        Roles {
             members: &self.members,
-            admins: self.admins.as_deref()?,
-            owners: self.owners.as_deref().unwrap_or(&[]),
+            admins: &self.admins,
+            owners: &self.owners,
             viewers: self.viewers.as_deref(),
-        })
+        }
     }
 
     /// Is this signing key a viewer's (read-only) here?
@@ -577,7 +570,6 @@ impl Snapshot {
 /// the members and epoch at their position). `prev` = the last snapshot in the history.
 pub fn inspect(data: &[u8], ring: &KeyRing, expected_vault_id: Option<&str>, prev: Option<&Snapshot>) -> Result<Snapshot> {
     let d = parse(data)?;
-    let v2 = d["v"].as_i64() >= Some(2);
     let vault_id = d["vault_id"].as_str().ok_or_else(|| err("malformed descriptor: vault_id"))?;
     if expected_vault_id.is_some_and(|v| !v.is_empty() && v != vault_id) {
         return Err(err("descriptor belongs to a different vault"));
@@ -589,11 +581,8 @@ pub fn inspect(data: &[u8], ring: &KeyRing, expected_vault_id: Option<&str>, pre
     if prev.is_some_and(|p| epoch < p.epoch) {
         return Err(err("descriptor epoch is older than ours (replay?)"));
     }
-    let prev_roles = prev.and_then(Snapshot::roles);
-    if prev_roles.is_some() && !v2 {
-        return Err(err("v1 descriptor in a vault that has admins"));
-    }
-    let roles = if v2 { Some(check_v2(&d, prev_roles, true)?) } else { None };
+    let prev_roles = prev.map(Snapshot::roles);
+    let roles = check_roles(&d, prev_roles, true)?;
     let proof_epoch = d["proof_epoch"]
         .as_u64()
         .and_then(|e| u32::try_from(e).ok())
@@ -613,7 +602,7 @@ pub fn inspect(data: &[u8], ring: &KeyRing, expected_vault_id: Option<&str>, pre
         .is_ok_and(|k| d["keycheck"].as_str() == Some(keycheck(k, vault_id, epoch).as_str()));
     if !same_key {
         // Signed by an admin, the first with a new key, and it is not the key we hold.
-        let first = v2 && prev.is_some_and(|p| p.epoch < epoch);
+        let first = prev.is_some_and(|p| p.epoch < epoch);
         return Err(err(if first { OTHER_KEY } else { "descriptor keycheck mismatch" }));
     }
     let roster: Value = serde_json::from_slice(&ring.open(b"roster", vault_id.as_bytes(), &b64d(&d["roster"])?)?)
@@ -634,25 +623,20 @@ pub fn inspect(data: &[u8], ring: &KeyRing, expected_vault_id: Option<&str>, pre
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    if let Some(r) = &roles {
-        let member = |k: &String| members.iter().any(|m| m.signer.as_ref() == Some(k));
-        if !r.admins.iter().all(member) {
-            return Err(err("an admin is not a member"));
-        }
-        if !r.viewers.iter().flatten().all(member) {
-            return Err(err("a viewer is not a member"));
-        }
+    let member = |k: &String| members.iter().any(|m| m.signer.as_ref() == Some(k));
+    if !roles.admins.iter().all(member) {
+        return Err(err("an admin is not a member"));
     }
-    if v2 {
-        check_ids(&d, &members)?;
+    if !roles.viewers.iter().flatten().all(member) {
+        return Err(err("a viewer is not a member"));
     }
+    check_ids(&d, &members)?;
     check_kept_signers(&roles, prev_roles, &members, true)?;
-    let (admins, owners, viewers) = roles.map_or((None, None, None), |r| (Some(r.admins), Some(r.owners), r.viewers));
     Ok(Snapshot {
         epoch,
         members,
-        admins,
-        owners,
-        viewers,
+        admins: roles.admins,
+        owners: roles.owners,
+        viewers: roles.viewers,
     })
 }

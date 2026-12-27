@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Changing who is in a vault: every change is a v2 descriptor signed by an admin (PROTOCOL.md
+//! Changing who is in a vault: every change is a descriptor signed by an admin (PROTOCOL.md
 //! sections 4 and 11). Each function returns the descriptor bytes to post. Randomness (keys, nonces)
 //! and the clock come from the caller.
 
@@ -58,7 +58,7 @@ impl Role {
     }
 }
 
-/// A member's role, by their signing key (a member with no key, or in a vault without roles: editor).
+/// A member's role, by their signing key (a member with no key: editor).
 pub fn role_of(r: &Replica, signer: Option<&str>) -> Role {
     let has = |l: &Option<Vec<String>>| signer.is_some_and(|s| l.iter().flatten().any(|x| x == s));
     if has(&r.owners) {
@@ -100,12 +100,12 @@ fn signed(
         members,
         proof_epoch,
         created,
-        Some(Signing {
+        Signing {
             admins,
             owners: Some(owners),
             viewers: &viewers,
             key,
-        }),
+        },
         nonce,
     )
 }
@@ -151,25 +151,10 @@ fn one_match<'a>(r: &'a Replica, target: &str) -> Result<&'a Member> {
     }
 }
 
-/// A v1 vault (no admins, made by older clients): any member may change who is in, with unsigned
-/// v1 descriptors, as v1 clients do (PROTOCOL.md sections 4 and 14). `None` for a v2 vault.
-fn v1_state(r: &Replica) -> Result<Option<&str>> {
-    if r.admins.is_some() {
-        return Ok(None);
-    }
-    if r.removed || r.keys.is_empty() {
-        return Err(err("you are not a member of this vault"));
-    }
-    Ok(Some(r.vault_id.as_deref().ok_or_else(|| err("vault id unknown"))?))
-}
-
 /// The vault as an admin sees it: (vault id, admins, owners, am I an owner).
 fn admin_state(r: &Replica) -> Result<(&str, Vec<String>, Vec<String>, bool)> {
     let vault_id = r.vault_id.as_deref().ok_or_else(|| err("vault id unknown"))?;
-    let admins = r
-        .admins
-        .clone()
-        .ok_or_else(|| err("this vault was made by an older tgsync and has no admins (any member can add or remove people)"))?;
+    let admins = r.admins.clone().ok_or_else(|| err("you are not a member of this vault"))?;
     let me = r.me.signer().ok_or_else(|| err("no signing key"))?;
     if !admins.contains(&me) {
         return Err(err("only an admin can do that"));
@@ -213,17 +198,6 @@ pub fn add_as(
     created: i64,
     nonce: &mut dyn FnMut() -> [u8; NONCE_LEN],
 ) -> Result<Vec<u8>> {
-    if let Some(vault_id) = v1_state(r)? {
-        if role != Role::Editor {
-            return Err(err("this vault was made by an older tgsync and has no roles"));
-        }
-        if r.members.iter().any(|m| m.recipient == recipient) {
-            return Err(err("already a member"));
-        }
-        let mut members = r.members.clone();
-        members.push(Member::new(recipient, name));
-        return build(&r.keys, vault_id, &members, None, created, None, nonce);
-    }
     let (vault_id, mut admins, mut owners, owner) = admin_state(r)?;
     if !role.plain() && !owner {
         return Err(err("only an owner can let someone in as an owner or admin"));
@@ -286,22 +260,6 @@ pub fn add_as(
 /// They lose admin and owner rights too. A plain admin may remove only plain members (or themselves).
 /// Refused for the last member, admin or owner.
 pub fn remove(r: &Replica, target: &str, new_key: &[u8; 32], created: i64, nonce: &mut dyn FnMut() -> [u8; NONCE_LEN]) -> Result<Vec<u8>> {
-    if let Some(vault_id) = v1_state(r)? {
-        one_match(r, target)?;
-        let keep: Vec<Member> = r
-            .members
-            .iter()
-            .filter(|m| !(target == m.recipient || target == m.id() || target == m.name))
-            .cloned()
-            .collect();
-        if keep.is_empty() {
-            return Err(err("refusing to remove the last member"));
-        }
-        let mut ring = r.keys.clone();
-        let old = ring.current_epoch()?;
-        ring.add(old + 1, new_key)?;
-        return build(&ring, vault_id, &keep, Some(old), created, None, nonce);
-    }
     let (vault_id, admins, owners, owner) = admin_state(r)?;
     let me = r.me.signer();
     let t = one_match(r, target)?;
