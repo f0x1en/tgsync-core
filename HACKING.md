@@ -110,6 +110,7 @@ off the old-key rule or the membership rule each fails within two seeds (members
 |---|---|
 | `src/vault.ts` | `Vault`: open/create/join, pull (feed the group's messages to the engine), push (scan the folder, upload big files, post records), materialize (write what the engine plans), status, members. No printing, no prompts. |
 | `src/history.ts` | `History`, which `Vault` extends: the log, deleted files, older versions, restore, undo. |
+| `src/historyview.ts` | What both apps' Version history windows and logs show, say and do (rows, choosing, questions); no drawing. |
 | `src/state.ts` | What `.tgsync/` keeps between runs, the shapes of the core's JSON, small helpers. |
 | `src/core.ts` | Loads the WebAssembly core (`core/pkg-web`). |
 | `src/platform.ts` | What differs between platforms: a `Store` for keys and logins, `Files`, the lock, mtcute's parts, sandbox groups. Shared code imports no Node module (the plugin would not load on a phone). |
@@ -133,6 +134,7 @@ records as needed -> `pull()`. `status`: `fetchChanges()` -> `status()` + `incom
 ## Where to change what
 
 - What a setting or setup step does: `host/src/setup.ts`; its window: the app's repo.
+- What Version history shows, says or does: `host/src/historyview.ts`; how it is drawn: each app's repo.
 - New transport (another backend): implement the four `Transport` methods (`src/transport.ts`).
 - Sync, merge, membership rules: the Rust core (`core/`), then `make sim` and `make rust`.
 
