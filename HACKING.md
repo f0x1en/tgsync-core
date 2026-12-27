@@ -108,7 +108,9 @@ off the old-key rule or the membership rule each fails within two seeds (members
 
 | File | What it does |
 |---|---|
-| `src/vault.ts` | `Vault`: open/create/join, pull (feed the group's messages to the engine), push (scan the folder, upload big files, post records), materialize (write what the engine plans), status, log, restore, members. No printing, no prompts. |
+| `src/vault.ts` | `Vault`: open/create/join, pull (feed the group's messages to the engine), push (scan the folder, upload big files, post records), materialize (write what the engine plans), status, members. No printing, no prompts. |
+| `src/history.ts` | `History`, which `Vault` extends: the log, deleted files, older versions, restore, undo. |
+| `src/state.ts` | What `.tgsync/` keeps between runs, the shapes of the core's JSON, small helpers. |
 | `src/core.ts` | Loads the WebAssembly core (`core/pkg-web`). |
 | `src/platform.ts` | What differs between platforms: a `Store` for keys and logins, `Files`, the lock, mtcute's parts, sandbox groups. Shared code imports no Node module (the plugin would not load on a phone). |
 | `src/web.ts` | Telegram over WebSocket, for phones and browsers. |
